@@ -1,0 +1,51 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+
+# Secrets / environment files (only the examples are versioned)
+.env
+.env.*
+*.env
+!.env.example
+!.env.*.example
+!*.env.example
+
+# Data: generated documents live in data/outputs (bind mount in docker-compose).
+# Only the .gitkeep placeholders are versioned.
+data/**
+!data/**/
+!data/**/.gitkeep
+
+# Outputs and heavy artifacts
+outputs/
+storage/
+wandb/
+*.safetensors
+*.bin
+*.pt
+chroma_db/
+qdrant_storage/
+.qdrant/
+.langfuse-db/
+
+# Logs
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

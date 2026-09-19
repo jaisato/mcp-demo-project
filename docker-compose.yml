@@ -1,0 +1,53 @@
+services:
+  app:
+    build: .
+    container_name: mcp-agent-demo-api
+    environment:
+      APP_OUTPUT_DIR: /data/outputs
+      MCP_SERVER_CMD: python -m app.mcp_server
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      OTEL_SERVICE_NAME: mcp-agent-demo-api
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      OTEL_METRICS_EXPORTER: none
+    ports:
+      - "8000:8000"
+      - "9100:9100"
+    volumes:
+      - ./data/outputs:/data/outputs
+    depends_on:
+      - otel-collector
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.116.1
+    container_name: mcp-agent-demo-otel
+    command: ["--config=/etc/otel-collector-config.yml"]
+    volumes:
+      - ./otel-collector-config.yml:/etc/otel-collector-config.yml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "8889:8889"
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: mcp-agent-demo-prometheus
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - app
+      - otel-collector
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: mcp-agent-demo-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
