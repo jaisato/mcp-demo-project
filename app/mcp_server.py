@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from typing import Any
 
 import httpx
@@ -10,10 +11,37 @@ from app.converters import convert_text
 
 mcp = FastMCP("mcp-agent-demo-server")
 
+# Usuario/organizacion de GitHub: 1-39 alfanumericos o guiones, sin guion en
+# los extremos. Repositorio: alfanumericos, '.', '_' y '-', hasta 100.
+_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+def _check_owner(owner: str) -> str:
+    """Valida un owner/username ANTES de interpolarlo en la ruta de la API.
+
+    Las peticiones van autenticadas con GITHUB_TOKEN y httpx normaliza los
+    segmentos '..': con un username '../user' la URL /users/../user/repos
+    se convertia en /user/repos y devolvia los repositorios PRIVADOS del
+    dueno del token; con owner '..' y repo 'user', /repos/../user era su
+    perfil. Ambos valores llegan del prompt del agente (/chat) o del cuerpo
+    de /github/repo.
+    """
+    if not isinstance(owner, str) or not _OWNER_RE.match(owner):
+        raise ValueError(f"Usuario u organizacion de GitHub no valido: {owner!r}")
+    return owner
+
+
+def _check_repo(repo: str) -> str:
+    if not isinstance(repo, str) or not _REPO_RE.match(repo) or repo in {".", ".."}:
+        raise ValueError(f"Repositorio de GitHub no valido: {repo!r}")
+    return repo
+
 
 @mcp.tool()
 async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
     """Devuelve metadatos públicos de un repositorio GitHub."""
+    owner, repo = _check_owner(owner), _check_repo(repo)
     headers = {"Accept": "application/vnd.github+json"}
     token = os.getenv("GITHUB_TOKEN")
     if token:
@@ -37,6 +65,7 @@ async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
 @mcp.tool()
 async def github_user_repos(username: str, limit: int = 5) -> list[dict[str, Any]]:
     """Lista repositorios públicos recientes/populares de un usuario u organización de GitHub."""
+    username = _check_owner(username)
     limit = max(1, min(limit, 20))
     headers = {"Accept": "application/vnd.github+json"}
     token = os.getenv("GITHUB_TOKEN")
