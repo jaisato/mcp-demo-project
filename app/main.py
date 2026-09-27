@@ -4,18 +4,23 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from app.agent import DemoAgent
-from app.mcp_client import call_tool, list_tools
+from app.mcp_client import McpToolError, call_tool, list_tools
 from app.observability import AGENT_RUNS, REQUESTS, setup_observability, timed_operation
 
 app = FastAPI(title="MCP Agent Demo", version="0.1.0")
 setup_observability(app)
 agent = DemoAgent()
 OUTPUT_DIR = Path(os.getenv("APP_OUTPUT_DIR", "/data/outputs"))
+
+
+@app.exception_handler(McpToolError)
+async def mcp_tool_error(_: Request, exc: McpToolError):
+    return JSONResponse(status_code=502, content={"detail": str(exc)})
 
 
 class ChatRequest(BaseModel):
@@ -77,7 +82,10 @@ async def github_repo(payload: GitHubRepoRequest):
 @app.get("/files/{filename}")
 async def download(filename: str):
     REQUESTS.labels("files").inc()
-    path = OUTPUT_DIR / filename
-    if not path.exists() or not path.is_file():
+    # Solo el ultimo componente: la contencion no debe depender de que el
+    # router no deje pasar separadores.
+    safe_name = Path(filename).name
+    path = OUTPUT_DIR / safe_name
+    if not safe_name or not path.is_file():
         raise HTTPException(status_code=404, detail="Fichero no encontrado")
-    return FileResponse(path, filename=filename)
+    return FileResponse(path, filename=safe_name)
