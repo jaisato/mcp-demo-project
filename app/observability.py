@@ -4,7 +4,6 @@ import os
 import threading
 from time import perf_counter
 
-from prometheus_client import Counter, Histogram, start_http_server
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -12,6 +11,7 @@ from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from prometheus_client import Counter, Histogram, start_http_server
 
 REQUESTS = Counter("mcp_demo_requests_total", "Total REST requests", ["endpoint"])
 AGENT_RUNS = Counter("mcp_demo_agent_runs_total", "Total agent executions", ["intent"])
