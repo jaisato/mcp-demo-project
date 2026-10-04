@@ -22,10 +22,12 @@ def _server_params() -> StdioServerParameters:
 
 @asynccontextmanager
 async def mcp_session():
-    async with stdio_client(_server_params()) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            yield session
+    async with (
+        stdio_client(_server_params()) as (read, write),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        yield session
 
 
 def _jsonable(value: Any) -> Any:
