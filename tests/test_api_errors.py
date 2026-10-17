@@ -23,3 +23,29 @@ def test_download_no_sale_del_directorio(tmp_path, monkeypatch):
     c = TestClient(main.app)
     assert c.get("/files/..%2Fsecret.txt").status_code == 404
     assert c.get("/files/..").status_code == 404
+
+
+def test_github_404_preserved_across_mcp(monkeypatch):
+    from app.core.exceptions import GitHubResourceNotFoundException
+
+    async def mock_not_found(name, args):
+        raise GitHubResourceNotFoundException("Repositorio inexistente en GitHub")
+
+    monkeypatch.setattr("app.api.v1.github.call_tool", mock_not_found)
+    c = TestClient(main.app)
+    resp = c.get("/api/v1/github/repo/octocat/no-repo/activity")
+    assert resp.status_code == 404
+    assert "inexistente" in resp.json()["detail"]
+
+
+def test_github_429_rate_limit_preserved_across_mcp(monkeypatch):
+    from app.core.exceptions import GitHubRateLimitException
+
+    async def mock_rate_limit(name, args):
+        raise GitHubRateLimitException("GitHub rate limit superado")
+
+    monkeypatch.setattr("app.api.v1.github.call_tool", mock_rate_limit)
+    c = TestClient(main.app)
+    resp = c.get("/api/v1/github/repo/octocat/any-repo/activity")
+    assert resp.status_code == 429
+    assert "rate limit" in resp.json()["detail"].lower()

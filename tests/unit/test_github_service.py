@@ -186,3 +186,62 @@ async def test_get_tech_stack_handles_truncated_tree():
     assert any(t.name == "GitHub Actions" for t in stack)
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_repo_overview_follows_redirect():
+    svc = GitHubService(base_url="https://api.github.com")
+
+    # Transferred/renamed repository returns 301
+    respx.get("https://api.github.com/repos/old-org/migrated-repo").mock(
+        return_value=httpx.Response(
+            301,
+            headers={"Location": "https://api.github.com/repos/new-org/migrated-repo"},
+        )
+    )
+    # Redirect target returns canonical repository overview
+    respx.get("https://api.github.com/repos/new-org/migrated-repo").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "name": "migrated-repo",
+                "owner": {"login": "new-org"},
+                "full_name": "new-org/migrated-repo",
+                "stargazers_count": 88,
+                "open_issues_count": 2,
+            },
+        )
+    )
+
+    overview = await svc.get_repo_overview("old-org", "migrated-repo")
+    assert overview.owner == "new-org"
+    assert overview.name == "migrated-repo"
+    assert overview.stars == 88
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_repo_activity_counts_all_commits_with_link_pagination():
+    svc = GitHubService(base_url="https://api.github.com")
+
+    # Commits with 150 commits indicated by Link header
+    respx.get(url__regex=r"https://api\.github\.com/repos/octocat/busy/commits\?.*").mock(
+        return_value=httpx.Response(
+            200,
+            headers={
+                "Link": '<https://api.github.com/repos/octocat/busy/commits?page=2>; rel="next", <https://api.github.com/repos/octocat/busy/commits?page=150>; rel="last"'
+            },
+            json=[{"commit": {"committer": {"date": "2026-10-10T10:00:00Z"}}}],
+        )
+    )
+    respx.get(url__regex=r"https://api\.github\.com/repos/octocat/busy/pulls\?.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.get("https://api.github.com/repos/octocat/busy/releases/latest").mock(
+        return_value=httpx.Response(404, json={})
+    )
+
+    activity = await svc.get_repo_activity("octocat", "busy")
+    assert activity.recent_commits_count == 150
+    assert activity.last_commit_date == "2026-10-10T10:00:00Z"
+
+

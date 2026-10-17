@@ -70,7 +70,7 @@ class GitHubService:
 
         headers = self._headers(etag=cached_etag)
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
             try:
                 response = await client.get(url, params=params, headers=headers)
             except httpx.RequestError as exc:
@@ -147,15 +147,23 @@ class GitHubService:
         owner, repo = self.validate_owner(owner), self.validate_repo(repo)
         activity = RepoActivity()
 
-        # Commits bounded to recent 90-day activity window
+        # Commits bounded to recent 90-day activity window using Link header pagination
         since_dt = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
         try:
-            commits = await self._request(
+            commits, headers = await self._request(
                 f"/repos/{owner}/{repo}/commits",
-                params={"since": since_dt, "per_page": 10},
+                params={"since": since_dt, "per_page": 1},
+                return_headers=True,
             )
+            count = 0
             if isinstance(commits, list) and commits:
-                activity.recent_commits_count = len(commits)
+                link_header = headers.get("link", "")
+                match = re.search(r'[?&]page=(\d+)[^>]*>;\s*rel="last"', link_header)
+                if match:
+                    count = int(match.group(1))
+                else:
+                    count = len(commits)
+                activity.recent_commits_count = count
                 activity.last_commit_date = commits[0].get("commit", {}).get("committer", {}).get("date")
         except GitHubResourceNotFoundException:
             # Empty repo or no commits on branch

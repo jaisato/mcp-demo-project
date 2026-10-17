@@ -1,12 +1,14 @@
-from __future__ import annotations
-
+import functools
+import json
 import os
 from typing import Any
 
 import httpx  # noqa: F401
+import mcp.types as types
 from mcp.server.fastmcp import FastMCP
 
 from app.config import settings
+from app.core.exceptions import McpDemoException
 from app.services.audit_service import AuditService
 from app.services.document_service import DocumentService
 from app.services.github_service import GitHubService
@@ -19,7 +21,29 @@ _check_owner = GitHubService.validate_owner
 _check_repo = GitHubService.validate_repo
 
 
+def handle_mcp_errors(fn):
+    """Preserves typed McpDemoException instances across the MCP boundary as structured CallToolResult."""
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await fn(*args, **kwargs)
+        except McpDemoException as exc:
+            payload = json.dumps({
+                "__mcp_error__": True,
+                "error_type": exc.__class__.__name__,
+                "status_code": exc.status_code,
+                "message": exc.message,
+                "details": exc.details,
+            })
+            return types.CallToolResult(
+                isError=True,
+                content=[types.TextContent(type="text", text=payload)],
+            )
+    return wrapper
+
+
 @mcp.tool()
+@handle_mcp_errors
 async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
     """Devuelve metadatos completos y metricas publicas de un repositorio GitHub."""
     owner = _check_owner(owner)
@@ -29,6 +53,7 @@ async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+@handle_mcp_errors
 async def github_user_repos(username: str, limit: int = 5) -> list[dict[str, Any]]:
     """Lista repositorios publicos de un usuario u organizacion de GitHub."""
     username = _check_owner(username)
@@ -37,6 +62,7 @@ async def github_user_repos(username: str, limit: int = 5) -> list[dict[str, Any
 
 
 @mcp.tool()
+@handle_mcp_errors
 async def github_repo_activity(owner: str, repo: str) -> dict[str, Any]:
     """Consulta la actividad reciente de commits, PRs y releases de un repositorio."""
     owner = _check_owner(owner)
@@ -46,6 +72,7 @@ async def github_repo_activity(owner: str, repo: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+@handle_mcp_errors
 async def github_tech_stack(owner: str, repo: str) -> list[dict[str, Any]]:
     """Detecta tecnologias, gestores de paquetes, contenedores y CI/CD en el repositorio."""
     owner = _check_owner(owner)
@@ -55,6 +82,7 @@ async def github_tech_stack(owner: str, repo: str) -> list[dict[str, Any]]:
 
 
 @mcp.tool()
+@handle_mcp_errors
 async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
     """Calcula el Health Score (0-100), calificacion y matriz de riesgos de un repositorio."""
     owner = _check_owner(owner)
@@ -92,6 +120,7 @@ async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+@handle_mcp_errors
 async def convert_document(
     text: str,
     target_format: str = "html",
@@ -111,6 +140,7 @@ async def convert_document(
 
 
 @mcp.tool()
+@handle_mcp_errors
 async def generate_audit_report(
     owner: str,
     repo: str,

@@ -74,7 +74,31 @@ class AuditService:
             )
 
         if activity.latest_release_tag:
-            act_score += 8.0
+            if activity.latest_release_date:
+                try:
+                    rel_dt = datetime.fromisoformat(activity.latest_release_date.replace("Z", "+00:00"))
+                    days_ago = (datetime.now(timezone.utc) - rel_dt).days
+                    if days_ago > 365:
+                        risks.append(
+                            RiskAlert(
+                                level="WARNING",
+                                code="OUTDATED_RELEASE",
+                                title="Ultimo release desactualizado",
+                                description=(
+                                    f"El ultimo release ({activity.latest_release_tag}) "
+                                    f"fue publicado hace {days_ago} dias (> 1 ano)."
+                                ),
+                                recommendation="Publicar una version actualizada con los ultimos cambios del repositorio.",
+                            )
+                        )
+                    elif days_ago > 180:
+                        act_score += 4.0
+                    else:
+                        act_score += 8.0
+                except (ValueError, TypeError):
+                    act_score += 4.0
+            else:
+                act_score += 8.0
         else:
             risks.append(
                 RiskAlert(
