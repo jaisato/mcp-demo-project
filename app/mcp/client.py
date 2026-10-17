@@ -17,11 +17,13 @@ from app.core.exceptions import (
     GitHubApiException,
     GitHubRateLimitException,
     GitHubResourceNotFoundException,
+    GitHubValidationException,
     McpDemoException,
     McpToolError,
 )
 
 logger = logging.getLogger(__name__)
+
 
 
 def _server_params() -> StdioServerParameters:
@@ -78,6 +80,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> Any:
                     message = err_data.get("message", raw_msg)
                     details = err_data.get("details", {})
 
+                    if error_type == "GitHubValidationException" or (error_type.startswith("GitHub") and status_code == 400):
+                        raise GitHubValidationException(message=message, details=details)
                     if error_type == "GitHubResourceNotFoundException" or status_code == 404:
                         raise GitHubResourceNotFoundException(message=message, details=details)
                     if error_type == "GitHubRateLimitException" or status_code == 429:
@@ -93,6 +97,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> Any:
 
         # Also support standard text messages from GitHubService/FastMCP
         lower_msg = raw_msg.lower()
+        if "no valido" in lower_msg or "no válido" in lower_msg or "invalid" in lower_msg:
+            raise GitHubValidationException(message=raw_msg)
         if "recurso no encontrado en github" in lower_msg or "not found" in lower_msg:
             raise GitHubResourceNotFoundException(message=raw_msg)
         if "rate limit superado" in lower_msg or "rate limit" in lower_msg:
@@ -101,6 +107,7 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> Any:
             raise GitHubApiException(message=raw_msg, status_code=502)
 
         raise McpToolError(raw_msg)
+
 
     payload = _jsonable(result.content)
     if isinstance(payload, list) and payload and payload[0].get("type") == "text":

@@ -49,3 +49,23 @@ def test_github_429_rate_limit_preserved_across_mcp(monkeypatch):
     resp = c.get("/api/v1/github/repo/octocat/any-repo/activity")
     assert resp.status_code == 429
     assert "rate limit" in resp.json()["detail"].lower()
+
+
+def test_github_invalid_identifier_returns_400_not_502():
+    c = TestClient(main.app)
+    resp = c.post("/api/v1/github/repo", json={"owner": "-bad", "repo": "hello"})
+    assert resp.status_code == 400
+    assert "no valido" in resp.json()["detail"].lower()
+
+    resp2 = c.get("/api/v1/github/repo/-bad/hello/activity")
+    assert resp2.status_code == 400
+    assert "no valido" in resp2.json()["detail"].lower()
+
+    resp3 = c.get("/api/v1/github/user/-bad/repos")
+    assert resp3.status_code == 400
+    assert "no valido" in resp3.json()["detail"].lower()
+
+    resp4 = c.post("/github/repo", json={"owner": "-bad", "repo": "hello"})
+    assert resp4.status_code == 400
+    assert "no valido" in resp4.json()["detail"].lower()
+

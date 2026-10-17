@@ -32,6 +32,14 @@ class GitHubResourceNotFoundException(GitHubApiException):
         super().__init__(message, status_code=404, details=details)
 
 
+class GitHubValidationException(GitHubApiException, ValueError):
+    """Identificador de usuario, organizacion o repositorio no valido."""
+
+    def __init__(self, message: str = "Identificador de GitHub no valido", details: dict | None = None):
+        super().__init__(message, status_code=400, details=details)
+
+
+
 class DocumentProcessingException(McpDemoException):
     """Error al generar o procesar un documento."""
 

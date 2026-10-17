@@ -146,9 +146,19 @@ class GitHubRepoLegacyRequest(BaseModel):
 @app.post("/github/repo")
 async def legacy_github_repo(payload: GitHubRepoLegacyRequest):
     REQUESTS.labels("github_repo").inc()
+    from app.core.exceptions import GitHubValidationException
+    from app.services.github_service import GitHubService
+
+    try:
+        GitHubService.validate_owner(payload.owner)
+        GitHubService.validate_repo(payload.repo)
+    except ValueError as exc:
+        raise GitHubValidationException(message=str(exc)) from exc
+
     with timed_operation("mcp_github_repo_info"):
         result = await call_tool("github_repo_info", payload.model_dump())
     return {"result": result}
+
 
 
 @app.get("/files/{filename}")

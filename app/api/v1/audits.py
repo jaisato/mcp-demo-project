@@ -27,9 +27,18 @@ async def create_audit(
     payload: CreateAuditRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    """Ejecuta una auditoria completa del repositorio, calcula el Health Score y almacena en BD."""
+    try:
+        from app.core.exceptions import GitHubValidationException
+        from app.services.github_service import GitHubService
+
+        GitHubService.validate_owner(payload.owner)
+        GitHubService.validate_repo(payload.repo)
+    except ValueError as exc:
+        raise GitHubValidationException(message=str(exc)) from exc
+
     with timed_operation("audit_create"):
         audit_res = await call_tool("repo_health_audit", {"owner": payload.owner, "repo": payload.repo})
+
 
     audit_repo = AuditRepository(db)
     audit_record = await audit_repo.create(

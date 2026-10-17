@@ -40,6 +40,8 @@ class GitHubService:
             raise ValueError(f"Repositorio de GitHub no valido: {repo!r}")
         return repo
 
+
+
     def _headers(self, etag: str | None = None) -> dict[str, str]:
         headers = {
             "Accept": "application/vnd.github+json",
