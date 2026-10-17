@@ -83,15 +83,27 @@ def test_legacy_download_independent_of_db(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_get_optional_db_propagates_downstream_exception():
-    from app.db.database import get_optional_db
+async def test_get_optional_db_propagates_downstream_exception(monkeypatch):
+    # The dependency is called directly, so the app's overrides do not apply:
+    # it must be pointed at a database that exists wherever the suite runs
+    # (CI has no Postgres), or it yields None and the test proves nothing.
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    gen = get_optional_db()
-    session = await gen.__anext__()
-    assert session is not None
-    # Downstream raises an exception
-    with pytest.raises(RuntimeError, match="downstream error"):
-        await gen.athrow(RuntimeError("downstream error"))
+    import app.db.database as database
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    monkeypatch.setattr(database, "async_session_factory", async_sessionmaker(engine, expire_on_commit=False))
+    monkeypatch.setattr(database, "_db_initialized", True)
+
+    try:
+        gen = database.get_optional_db()
+        session = await gen.__anext__()
+        assert session is not None
+        # Downstream raises an exception
+        with pytest.raises(RuntimeError, match="downstream error"):
+            await gen.athrow(RuntimeError("downstream error"))
+    finally:
+        await engine.dispose()
 
 
 def test_legacy_download_returns_404_without_generator_error(tmp_path, monkeypatch):
