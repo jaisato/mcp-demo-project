@@ -102,3 +102,45 @@ def test_legacy_download_returns_404_without_generator_error(tmp_path, monkeypat
     assert "Fichero no encontrado" in resp.json()["detail"]
 
 
+@pytest.mark.asyncio
+async def test_get_optional_db_yields_none_when_probe_fails(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    import app.db.database as db_module
+    from app.db.database import get_optional_db
+
+    monkeypatch.setattr(db_module, "_db_initialized", True)
+
+    mock_session = AsyncMock()
+    mock_session.execute.side_effect = RuntimeError("Postgres connection dropped")
+    mock_session.__aenter__.return_value = mock_session
+    mock_session.__aexit__.return_value = None
+
+    mock_factory = MagicMock(return_value=mock_session)
+    monkeypatch.setattr(db_module, "async_session_factory", mock_factory)
+
+    gen = get_optional_db()
+    session = await gen.__anext__()
+    assert session is None
+
+
+@pytest.mark.asyncio
+async def test_agent_engine_falls_back_when_chat_repo_fails(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.services.agent_engine import AgentEngine
+
+    mock_session = AsyncMock()
+    engine = AgentEngine(db=mock_session)
+
+    # Force chat_repo to fail on get_or_create_session
+    engine.chat_repo.get_or_create_session = AsyncMock(side_effect=RuntimeError("DB query failed"))
+
+    # Running help message should succeed and fall back gracefully
+    resp = await engine.run("ayuda")
+    assert resp.intent == "help"
+    assert "Puedo ayudarte" in resp.answer
+    assert engine.chat_repo is None
+
+
+

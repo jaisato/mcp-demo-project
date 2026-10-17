@@ -42,13 +42,22 @@ class AgentEngine:
         # 1. Recuperar o iniciar sesion de chat
         active_session_id = session_id or "default-session"
         if self.chat_repo:
-            sess = await self.chat_repo.get_or_create_session(session_id=session_id)
-            active_session_id = sess.id
-            await self.chat_repo.add_message(
-                session_id=active_session_id,
-                role="user",
-                content=message,
-            )
+            try:
+                sess = await self.chat_repo.get_or_create_session(session_id=session_id)
+                active_session_id = sess.id
+                await self.chat_repo.add_message(
+                    session_id=active_session_id,
+                    role="user",
+                    content=message,
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"Fallo al acceder a la base de datos para sesion de chat ({exc}). Continuando sin persistencia."
+                )
+                self.chat_repo = None
+                self.audit_repo = None
+                self.doc_repo = None
+                self.db = None
 
         # 2. Deteccion de repositorio
         repo_match = REPO_RE.search(message) or OWNER_REPO_RE.search(message)
@@ -89,14 +98,17 @@ class AgentEngine:
 
                 download_url = f"/files/{tool_res['filename']}"
                 if self.doc_repo:
-                    doc = await self.doc_repo.create(
-                        filename=tool_res["filename"],
-                        title=title,
-                        target_format=tool_res["format"],
-                        file_path=tool_res["path"],
-                        size_bytes=tool_res["size_bytes"],
-                    )
-                    download_url = f"/api/v1/documents/{doc.id}/download"
+                    try:
+                        doc = await self.doc_repo.create(
+                            filename=tool_res["filename"],
+                            title=title,
+                            target_format=tool_res["format"],
+                            file_path=tool_res["path"],
+                            size_bytes=tool_res["size_bytes"],
+                        )
+                        download_url = f"/api/v1/documents/{doc.id}/download"
+                    except Exception as exc:
+                        logger.warning(f"Fallo al registrar documento en base de datos: {exc}")
 
                 ans = f"Documento convertido exitosamente a {tool_res['format'].upper()}: {tool_res['filename']}."
                 await self._record_assistant(active_session_id, ans, "convert_document", trace)
@@ -233,19 +245,22 @@ class AgentEngine:
 
             # Persist audit record in DB
             if self.audit_repo:
-                await self.audit_repo.create(
-                    owner=owner,
-                    repo=repo,
-                    full_name=audit_res.get("full_name", f"{owner}/{repo}"),
-                    health_score=audit_res.get("health_score", 0.0),
-                    grade=audit_res.get("grade", "N/A"),
-                    stars=audit_res.get("stars", 0),
-                    open_issues=audit_res.get("open_issues", 0),
-                    risks=audit_res.get("risks", []),
-                    breakdown=audit_res.get("breakdown", {}),
-                    tech_stack=audit_res.get("tech_stack", []),
-                    summary=audit_res.get("summary", ""),
-                )
+                try:
+                    await self.audit_repo.create(
+                        owner=owner,
+                        repo=repo,
+                        full_name=audit_res.get("full_name", f"{owner}/{repo}"),
+                        health_score=audit_res.get("health_score", 0.0),
+                        grade=audit_res.get("grade", "N/A"),
+                        stars=audit_res.get("stars", 0),
+                        open_issues=audit_res.get("open_issues", 0),
+                        risks=audit_res.get("risks", []),
+                        breakdown=audit_res.get("breakdown", {}),
+                        tech_stack=audit_res.get("tech_stack", []),
+                        summary=audit_res.get("summary", ""),
+                    )
+                except Exception as exc:
+                    logger.warning(f"Fallo al persistir auditoria en base de datos: {exc}")
 
             # Convert summary to document
             title = f"Informe de Auditoria - {owner}/{repo}"
@@ -264,15 +279,18 @@ class AgentEngine:
 
             download_url = f"/files/{doc_res['filename']}"
             if self.doc_repo:
-                doc = await self.doc_repo.create(
-                    filename=doc_res["filename"],
-                    title=title,
-                    target_format=doc_res["format"],
-                    file_path=doc_res["path"],
-                    size_bytes=doc_res["size_bytes"],
-                    metadata_info={"audit_owner": owner, "audit_repo": repo},
-                )
-                download_url = f"/api/v1/documents/{doc.id}/download"
+                try:
+                    doc = await self.doc_repo.create(
+                        filename=doc_res["filename"],
+                        title=title,
+                        target_format=doc_res["format"],
+                        file_path=doc_res["path"],
+                        size_bytes=doc_res["size_bytes"],
+                        metadata_info={"audit_owner": owner, "audit_repo": repo},
+                    )
+                    download_url = f"/api/v1/documents/{doc.id}/download"
+                except Exception as exc:
+                    logger.warning(f"Fallo al registrar documento de auditoria en base de datos: {exc}")
             ans = (
                 f"Auditoria completada para **{owner}/{repo}**:\n"
                 f"- **Calificacion:** {audit_res.get('grade')} ({audit_res.get('health_score')}/100)\n"
@@ -307,13 +325,16 @@ class AgentEngine:
         trace: list[ToolExecutionTrace],
     ) -> None:
         if self.chat_repo:
-            await self.chat_repo.add_message(
-                session_id=session_id,
-                role="assistant",
-                content=content,
-                intent=intent,
-                tool_trace=[t.model_dump() for t in trace],
-            )
+            try:
+                await self.chat_repo.add_message(
+                    session_id=session_id,
+                    role="assistant",
+                    content=content,
+                    intent=intent,
+                    tool_trace=[t.model_dump() for t in trace],
+                )
+            except Exception as exc:
+                logger.warning(f"Fallo al registrar mensaje de asistente en base de datos: {exc}")
 
     @staticmethod
     def _guess_format(lower: str) -> str | None:

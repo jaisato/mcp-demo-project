@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -87,6 +88,7 @@ async def get_optional_db() -> AsyncGenerator[AsyncSession | None, None]:
     yielded = False
     try:
         async with async_session_factory() as session:
+            await session.execute(text("SELECT 1"))
             yielded = True
             try:
                 yield session
@@ -96,7 +98,7 @@ async def get_optional_db() -> AsyncGenerator[AsyncSession | None, None]:
                 raise
     except Exception as exc:
         if not yielded:
-            logger.warning(f"Base de datos no disponible para operacion opcional (session): {exc}")
+            logger.warning(f"Base de datos no disponible para operacion opcional (session probe): {exc}")
             yield None
         else:
             raise
