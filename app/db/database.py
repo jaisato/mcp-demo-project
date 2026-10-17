@@ -92,7 +92,11 @@ async def get_optional_db() -> AsyncGenerator[AsyncSession | None, None]:
             yielded = True
             try:
                 yield session
-                await session.commit()
+                try:
+                    await session.commit()
+                except Exception as commit_exc:
+                    logger.warning(f"Error al hacer commit en sesion opcional: {commit_exc}")
+                    await session.rollback()
             except Exception:
                 await session.rollback()
                 raise

@@ -141,6 +141,28 @@ async def test_agent_engine_falls_back_when_chat_repo_fails(monkeypatch):
     assert resp.intent == "help"
     assert "Puedo ayudarte" in resp.answer
     assert engine.chat_repo is None
+    # Ensure rollback was executed on the failing database session
+    mock_session.rollback.assert_awaited()
+
+
+def test_mcp_call_bounds_metric_label_for_unknown_tool(monkeypatch):
+    from app.core.observability import TOOL_LATENCY
+    from app.mcp_client import McpToolError
+
+    async def mock_call_unknown(name, args):
+        raise McpToolError("Tool desconocida")
+
+    monkeypatch.setattr("app.api.v1.mcp.call_tool", mock_call_unknown)
+
+    client = TestClient(app)
+    resp = client.post("/api/v1/mcp/call", json={"tool": "unregistered_random_tool_12345", "arguments": {}})
+    assert resp.status_code == 502
+
+    # Check that mcp_call_unknown is recorded, but NOT mcp_call_unregistered_random_tool_12345
+    metric_samples = [s.labels.get("operation") for s in TOOL_LATENCY.collect()[0].samples]
+    assert "mcp_call_unknown" in metric_samples
+    assert "mcp_call_unregistered_random_tool_12345" not in metric_samples
+
 
 
 

@@ -29,6 +29,20 @@ class AgentEngine:
         self.audit_service = AuditService()
         self.document_service = DocumentService()
 
+    async def _handle_db_error(self, operation: str, exc: Exception) -> None:
+        logger.warning(
+            f"Fallo al acceder a la base de datos para {operation} ({exc}). Continuando sin persistencia."
+        )
+        if self.db:
+            try:
+                await self.db.rollback()
+            except Exception:
+                pass
+        self.chat_repo = None
+        self.audit_repo = None
+        self.doc_repo = None
+        self.db = None
+
     async def run(
         self,
         message: str,
@@ -51,13 +65,7 @@ class AgentEngine:
                     content=message,
                 )
             except Exception as exc:
-                logger.warning(
-                    f"Fallo al acceder a la base de datos para sesion de chat ({exc}). Continuando sin persistencia."
-                )
-                self.chat_repo = None
-                self.audit_repo = None
-                self.doc_repo = None
-                self.db = None
+                await self._handle_db_error("sesion de chat", exc)
 
         # 2. Deteccion de repositorio
         repo_match = REPO_RE.search(message) or OWNER_REPO_RE.search(message)
@@ -108,7 +116,7 @@ class AgentEngine:
                         )
                         download_url = f"/api/v1/documents/{doc.id}/download"
                     except Exception as exc:
-                        logger.warning(f"Fallo al registrar documento en base de datos: {exc}")
+                        await self._handle_db_error("registro de documento", exc)
 
                 ans = f"Documento convertido exitosamente a {tool_res['format'].upper()}: {tool_res['filename']}."
                 await self._record_assistant(active_session_id, ans, "convert_document", trace)
@@ -260,7 +268,7 @@ class AgentEngine:
                         summary=audit_res.get("summary", ""),
                     )
                 except Exception as exc:
-                    logger.warning(f"Fallo al persistir auditoria en base de datos: {exc}")
+                    await self._handle_db_error("persistencia de auditoria", exc)
 
             # Convert summary to document
             title = f"Informe de Auditoria - {owner}/{repo}"
@@ -290,7 +298,7 @@ class AgentEngine:
                     )
                     download_url = f"/api/v1/documents/{doc.id}/download"
                 except Exception as exc:
-                    logger.warning(f"Fallo al registrar documento de auditoria en base de datos: {exc}")
+                    await self._handle_db_error("documento de auditoria", exc)
             ans = (
                 f"Auditoria completada para **{owner}/{repo}**:\n"
                 f"- **Calificacion:** {audit_res.get('grade')} ({audit_res.get('health_score')}/100)\n"
@@ -334,7 +342,7 @@ class AgentEngine:
                     tool_trace=[t.model_dump() for t in trace],
                 )
             except Exception as exc:
-                logger.warning(f"Fallo al registrar mensaje de asistente en base de datos: {exc}")
+                await self._handle_db_error("mensaje de asistente", exc)
 
     @staticmethod
     def _guess_format(lower: str) -> str | None:
