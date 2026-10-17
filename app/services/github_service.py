@@ -90,6 +90,10 @@ class GitHubService:
                     raise GitHubRateLimitException("GitHub rate limit superado. Configura GITHUB_TOKEN en .env")
                 raise GitHubApiException(f"Acceso denegado por GitHub: {msg}", status_code=response.status_code)
 
+            if response.status_code == 409:
+                msg = response.json().get("message", "Git Repository is empty") if response.content else "Git Repository is empty"
+                raise GitHubApiException(f"Conflicto en repositorio GitHub: {msg}", status_code=409)
+
             if response.is_error:
                 raise GitHubApiException(
                     f"GitHub API error {response.status_code}: {response.text}",
@@ -166,10 +170,14 @@ class GitHubService:
                 activity.recent_commits_count = count
                 activity.last_commit_date = commits[0].get("commit", {}).get("committer", {}).get("date")
         except GitHubResourceNotFoundException:
-            # Empty repo or no commits on branch
-            pass
-        except (GitHubRateLimitException, GitHubApiException):
+            # Nonexistent repository must propagate 404 rather than returning false zeroes
             raise
+        except GitHubApiException as exc:
+            # GitHub returns 409 Conflict when a repository exists but is completely empty (no commits yet)
+            if exc.status_code == 409 or "empty" in str(exc).lower():
+                pass
+            else:
+                raise
 
         # PRs: count all open PRs using Link header pagination
         try:
@@ -188,9 +196,12 @@ class GitHubService:
                     count = len(prs)
             activity.open_pull_requests_count = count
         except GitHubResourceNotFoundException:
-            pass
-        except (GitHubRateLimitException, GitHubApiException):
             raise
+        except GitHubApiException as exc:
+            if exc.status_code == 409 or "empty" in str(exc).lower():
+                pass
+            else:
+                raise
 
         # Latest Release: 404 is an expected absence case
         try:

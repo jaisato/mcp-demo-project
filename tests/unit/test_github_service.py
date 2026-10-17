@@ -245,3 +245,39 @@ async def test_get_repo_activity_counts_all_commits_with_link_pagination():
     assert activity.last_commit_date == "2026-10-10T10:00:00Z"
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_repo_activity_propagates_not_found_on_missing_repo():
+    svc = GitHubService(base_url="https://api.github.com")
+
+    # Missing repo produces 404 on commits
+    respx.get(url__regex=r"https://api\.github\.com/repos/octocat/missing/commits\?.*").mock(
+        return_value=httpx.Response(404, json={"message": "Not Found"})
+    )
+
+    with pytest.raises(GitHubResourceNotFoundException):
+        await svc.get_repo_activity("octocat", "missing")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_repo_activity_handles_empty_repo_conflict():
+    svc = GitHubService(base_url="https://api.github.com")
+
+    # Empty Git repo produces 409 Conflict ("Git Repository is empty")
+    respx.get(url__regex=r"https://api\.github\.com/repos/octocat/empty/commits\?.*").mock(
+        return_value=httpx.Response(409, json={"message": "Git Repository is empty"})
+    )
+    respx.get(url__regex=r"https://api\.github\.com/repos/octocat/empty/pulls\?.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.get("https://api.github.com/repos/octocat/empty/releases/latest").mock(
+        return_value=httpx.Response(404, json={"message": "Not Found"})
+    )
+
+    activity = await svc.get_repo_activity("octocat", "empty")
+    assert activity.recent_commits_count == 0
+    assert activity.last_commit_date is None
+    assert activity.open_pull_requests_count == 0
+
+

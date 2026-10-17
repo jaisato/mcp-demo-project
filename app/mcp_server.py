@@ -26,7 +26,10 @@ def handle_mcp_errors(fn):
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
         try:
-            return await fn(*args, **kwargs)
+            result = await fn(*args, **kwargs)
+            if isinstance(result, types.CallToolResult) and result.isError:
+                return result
+            return result
         except McpDemoException as exc:
             payload = json.dumps({
                 "__mcp_error__": True,
@@ -81,10 +84,8 @@ async def github_tech_stack(owner: str, repo: str) -> list[dict[str, Any]]:
     return [s.model_dump() for s in stack]
 
 
-@mcp.tool()
-@handle_mcp_errors
-async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
-    """Calcula el Health Score (0-100), calificacion y matriz de riesgos de un repositorio."""
+async def _execute_repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
+    """Undecorated audit logic that raises typed exceptions so callers can catch or serialize them."""
     owner = _check_owner(owner)
     repo = _check_repo(repo)
     overview = await github_service.get_repo_overview(owner, repo)
@@ -121,6 +122,13 @@ async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
 
 @mcp.tool()
 @handle_mcp_errors
+async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
+    """Calcula el Health Score (0-100), calificacion y matriz de riesgos de un repositorio."""
+    return await _execute_repo_health_audit(owner, repo)
+
+
+@mcp.tool()
+@handle_mcp_errors
 async def convert_document(
     text: str,
     target_format: str = "html",
@@ -147,7 +155,7 @@ async def generate_audit_report(
     target_format: str = "pdf",
 ) -> dict[str, Any]:
     """Herramienta compuesta: audita un repositorio y genera directamente el informe ejecutivo descargable."""
-    audit_data = await repo_health_audit(owner, repo)
+    audit_data = await _execute_repo_health_audit(owner, repo)
     title = f"Informe de Auditoria - {owner}/{repo}"
     out_dir = os.getenv("APP_OUTPUT_DIR") or settings.output_dir
     doc_service = DocumentService(output_dir=out_dir)
