@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.domain.audit import (
     HealthBreakdown,
@@ -92,19 +92,21 @@ class AuditService:
         act_score = min(25.0, act_score)
 
         # 3. Issue Hygiene & Maintenance (0 - 25)
+        # Exclude open pull requests from the issue backlog (GitHub counts PRs in open_issues_count)
+        pure_open_issues = max(0, overview.open_issues - activity.open_pull_requests_count)
         maint_score = 25.0
-        if overview.open_issues > 100:
+        if pure_open_issues > 100:
             maint_score -= 10.0
             risks.append(
                 RiskAlert(
                     level="WARNING",
                     code="HIGH_ISSUE_COUNT",
                     title="Alto volumen de issues abiertos",
-                    description=f"El proyecto acumula {overview.open_issues} issues abiertos.",
+                    description=f"El proyecto acumula {pure_open_issues} issues abiertos (excluyendo PRs).",
                     recommendation="Implementar triage sistematico y cerrar issues obsoletos.",
                 )
             )
-        elif overview.open_issues > 30:
+        elif pure_open_issues > 30:
             maint_score -= 5.0
 
         maint_score = max(5.0, min(25.0, maint_score))
@@ -177,7 +179,7 @@ class AuditService:
 
         return f"""# Informe Ejecutivo de Auditoria: {overview.full_name}
 
-**Fecha de Auditoria:** {datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")}
+**Fecha de Auditoria:** {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
 **Calificacion Global:** **{grade}** ({score}/100 puntos)
 
 ---

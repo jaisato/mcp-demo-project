@@ -38,7 +38,8 @@ def test_agent_api_chat(monkeypatch, tmp_path):
     data = resp.json()
     assert data["intent"] == "audit_and_report"
     assert "octocat/Hello-World" in data["answer"]
-    assert data["download_url"] == "/files/agent-doc-abc.pdf"
+    assert data["download_url"].startswith("/api/v1/documents/")
+    assert data["download_url"].endswith("/download")
     assert len(data["tool_trace"]) >= 2
 
     # Verify session history

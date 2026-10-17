@@ -1,5 +1,4 @@
-from __future__ import annotations
-
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 
@@ -33,23 +32,39 @@ async_session_factory = async_sessionmaker(
     expire_on_commit=False,
 )
 
+_db_initialized: bool = False
+_init_lock = asyncio.Lock()
+
 
 async def init_db() -> None:
     """Crea las tablas en la base de datos si no existen."""
-    try:
+    global _db_initialized
+    async with _init_lock:
+        if _db_initialized:
+            return
         async with engine.begin() as conn:
             from app.db import models  # noqa: F401
 
             await conn.run_sync(Base.metadata.create_all)
+        _db_initialized = True
         logger.info("Base de datos inicializada correctamente.")
-    except Exception as exc:
-        logger.warning(
-            f"No se pudo conectar a la base de datos en inicio ({exc}). Se reintentara en la primera peticion."
-        )
+
+
+async def ensure_db_initialized() -> None:
+    """Garantiza que el esquema este inicializado antes de ejecutar consultas."""
+    if not _db_initialized:
+        await init_db()
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """Dependency para inyectar la sesion de BD en FastAPI."""
+    if not _db_initialized:
+        try:
+            await ensure_db_initialized()
+        except Exception as exc:
+            logger.error(f"Error al reintentar inicializacion de esquema de BD: {exc}")
+            raise
+
     async with async_session_factory() as session:
         try:
             yield session
@@ -57,3 +72,4 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         except Exception:
             await session.rollback()
             raise
+

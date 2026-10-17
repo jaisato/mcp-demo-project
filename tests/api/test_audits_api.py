@@ -10,6 +10,8 @@ def test_audits_api_flow(monkeypatch, tmp_path):
             repo = args["repo"]
             return {
                 "full_name": f"{owner}/{repo}",
+                "stars": 120,
+                "open_issues": 3,
                 "health_score": 85.5,
                 "grade": "A",
                 "breakdown": {
@@ -49,13 +51,17 @@ def test_audits_api_flow(monkeypatch, tmp_path):
     assert data["owner"] == "octocat"
     assert data["health_score"] == 85.5
     assert data["grade"] == "A"
-    assert data["download_url"] == "/files/audit-doc-123.pdf"
+    assert data["download_url"].startswith("/api/v1/documents/")
+    assert data["download_url"].endswith("/download")
     audit_id = data["audit_id"]
 
     # List audits
     list_resp = client.get("/api/v1/audits")
     assert list_resp.status_code == 200
-    assert any(a["id"] == audit_id for a in list_resp.json())
+    matching = [a for a in list_resp.json() if a["id"] == audit_id]
+    assert len(matching) == 1
+    assert matching[0]["stars"] == 120
+    assert matching[0]["open_issues"] == 3
 
     # Get audit detail
     detail_resp = client.get(f"/api/v1/audits/{audit_id}")

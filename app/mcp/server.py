@@ -63,6 +63,8 @@ async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
     activity = await github_service.get_repo_activity(owner, repo)
     tech_stack = await github_service.get_tech_stack(owner, repo)
 
+    actual_open_issues = max(0, overview.open_issues - activity.open_pull_requests_count)
+    overview.open_issues = actual_open_issues
     score, grade, breakdown, risks = audit_service.calculate_health(overview, activity, tech_stack)
     summary = audit_service.generate_executive_summary(
         overview=overview,
@@ -76,6 +78,10 @@ async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
 
     return {
         "full_name": overview.full_name,
+        "owner": overview.owner,
+        "repo": overview.name,
+        "stars": overview.stars,
+        "open_issues": actual_open_issues,
         "health_score": score,
         "grade": grade,
         "breakdown": breakdown.model_dump(),

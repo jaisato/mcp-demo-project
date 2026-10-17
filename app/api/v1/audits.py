@@ -38,6 +38,8 @@ async def create_audit(
         full_name=audit_res.get("full_name", f"{payload.owner}/{payload.repo}"),
         health_score=audit_res.get("health_score", 0.0),
         grade=audit_res.get("grade", "N/A"),
+        stars=audit_res.get("stars", 0),
+        open_issues=audit_res.get("open_issues", 0),
         risks=audit_res.get("risks", []),
         breakdown=audit_res.get("breakdown", {}),
         tech_stack=audit_res.get("tech_stack", []),
@@ -57,7 +59,7 @@ async def create_audit(
                 },
             )
         doc_repo = DocumentRepository(db)
-        await doc_repo.create(
+        doc_record = await doc_repo.create(
             filename=doc_res["filename"],
             title=title,
             target_format=doc_res["format"],
@@ -65,7 +67,7 @@ async def create_audit(
             size_bytes=doc_res["size_bytes"],
             metadata_info={"audit_id": audit_record.id},
         )
-        download_url = f"/files/{doc_res['filename']}"
+        download_url = f"/api/v1/documents/{doc_record.id}/download"
 
     return {
         "audit_id": audit_record.id,

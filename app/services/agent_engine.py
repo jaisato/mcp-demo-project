@@ -87,16 +87,17 @@ class AgentEngine:
                     )
                 )
 
+                download_url = f"/files/{tool_res['filename']}"
                 if self.doc_repo:
-                    await self.doc_repo.create(
+                    doc = await self.doc_repo.create(
                         filename=tool_res["filename"],
                         title=title,
                         target_format=tool_res["format"],
                         file_path=tool_res["path"],
                         size_bytes=tool_res["size_bytes"],
                     )
+                    download_url = f"/api/v1/documents/{doc.id}/download"
 
-                download_url = f"/files/{tool_res['filename']}"
                 ans = f"Documento convertido exitosamente a {tool_res['format'].upper()}: {tool_res['filename']}."
                 await self._record_assistant(active_session_id, ans, "convert_document", trace)
                 return AgentChatResponse(
@@ -238,6 +239,8 @@ class AgentEngine:
                     full_name=audit_res.get("full_name", f"{owner}/{repo}"),
                     health_score=audit_res.get("health_score", 0.0),
                     grade=audit_res.get("grade", "N/A"),
+                    stars=audit_res.get("stars", 0),
+                    open_issues=audit_res.get("open_issues", 0),
                     risks=audit_res.get("risks", []),
                     breakdown=audit_res.get("breakdown", {}),
                     tech_stack=audit_res.get("tech_stack", []),
@@ -259,8 +262,9 @@ class AgentEngine:
                 )
             )
 
+            download_url = f"/files/{doc_res['filename']}"
             if self.doc_repo:
-                await self.doc_repo.create(
+                doc = await self.doc_repo.create(
                     filename=doc_res["filename"],
                     title=title,
                     target_format=doc_res["format"],
@@ -268,8 +272,7 @@ class AgentEngine:
                     size_bytes=doc_res["size_bytes"],
                     metadata_info={"audit_owner": owner, "audit_repo": repo},
                 )
-
-            download_url = f"/files/{doc_res['filename']}"
+                download_url = f"/api/v1/documents/{doc.id}/download"
             ans = (
                 f"Auditoria completada para **{owner}/{repo}**:\n"
                 f"- **Calificacion:** {audit_res.get('grade')} ({audit_res.get('health_score')}/100)\n"

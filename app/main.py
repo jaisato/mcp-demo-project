@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -31,14 +31,19 @@ from app.domain.document import ConvertRequest
 from app.mcp.client import call_tool, list_tools
 from app.services.agent_engine import AgentEngine
 
-OUTPUT_DIR = Path(os.getenv("APP_OUTPUT_DIR", "/data/outputs"))
+OUTPUT_DIR = Path(settings.output_dir)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
     setup_observability(app)
-    await init_db()
+    try:
+        await init_db()
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            f"No se pudo conectar a la base de datos en inicio ({exc}). Se reintentara en la primera peticion."
+        )
     yield
 
 
@@ -139,10 +144,21 @@ async def legacy_github_repo(payload: GitHubRepoLegacyRequest):
 
 
 @app.get("/files/{filename}")
-async def legacy_download(filename: str):
+async def legacy_download(filename: str, db: AsyncSession = Depends(get_db)):
     REQUESTS.labels("files").inc()
     safe_name = Path(filename).name
     path = OUTPUT_DIR / safe_name
     if not safe_name or not path.is_file():
         raise HTTPException(status_code=404, detail="Fichero no encontrado")
+
+    try:
+        from app.db.repository import DocumentRepository
+
+        repo = DocumentRepository(db)
+        doc = await repo.get_by_filename(safe_name)
+        if doc:
+            await repo.increment_download(doc)
+    except Exception as exc:
+        logging.getLogger(__name__).debug(f"No se pudo registrar descarga en BD para {safe_name}: {exc}")
+
     return FileResponse(path, filename=safe_name)

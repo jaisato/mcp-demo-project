@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -25,7 +26,7 @@ class GitHubService:
     def __init__(self, token: str | None = None, base_url: str | None = None):
         self.token = token or settings.GITHUB_TOKEN
         self.base_url = (base_url or settings.GITHUB_API_BASE).rstrip("/")
-        self._cache: dict[str, tuple[float, Any, str | None]] = {}  # key -> (timestamp, data, etag)
+        self._cache: dict[str, tuple[float, Any, str | None, dict[str, str]]] = {}  # key -> (ts, data, etag, headers)
 
     @staticmethod
     def validate_owner(owner: str) -> str:
@@ -50,16 +51,21 @@ class GitHubService:
             headers["If-None-Match"] = etag
         return headers
 
-    async def _request(self, endpoint: str, params: dict | None = None) -> Any:
+    async def _request(
+        self,
+        endpoint: str,
+        params: dict | None = None,
+        return_headers: bool = False,
+    ) -> Any:
         url = f"{self.base_url}/{endpoint.lstrip('/')}"
         cache_key = f"{url}?{params or ''}"
         now = time.time()
 
         cached_etag = None
         if cache_key in self._cache:
-            ts, cached_data, etag = self._cache[cache_key]
+            ts, cached_data, etag, cached_headers = self._cache[cache_key]
             if now - ts < settings.GITHUB_CACHE_TTL:
-                return cached_data
+                return (cached_data, cached_headers) if return_headers else cached_data
             cached_etag = etag
 
         headers = self._headers(etag=cached_etag)
@@ -71,16 +77,15 @@ class GitHubService:
                 raise GitHubApiException(f"Error de conexion con GitHub API: {exc}")
 
             if response.status_code == 304 and cache_key in self._cache:
-                # ETag hit - update timestamp
-                _, cached_data, etag = self._cache[cache_key]
-                self._cache[cache_key] = (now, cached_data, etag)
-                return cached_data
+                _, cached_data, etag, cached_headers = self._cache[cache_key]
+                self._cache[cache_key] = (now, cached_data, etag, cached_headers)
+                return (cached_data, cached_headers) if return_headers else cached_data
 
             if response.status_code == 404:
                 raise GitHubResourceNotFoundException(f"Recurso no encontrado en GitHub: {endpoint}")
 
             if response.status_code in {403, 429}:
-                msg = response.json().get("message", "Rate limit")
+                msg = response.json().get("message", "Rate limit") if response.content else "Rate limit"
                 if "rate limit" in msg.lower():
                     raise GitHubRateLimitException("GitHub rate limit superado. Configura GITHUB_TOKEN en .env")
                 raise GitHubApiException(f"Acceso denegado por GitHub: {msg}", status_code=response.status_code)
@@ -93,8 +98,9 @@ class GitHubService:
 
             data = response.json()
             new_etag = response.headers.get("ETag")
-            self._cache[cache_key] = (now, data, new_etag)
-            return data
+            resp_headers = dict(response.headers)
+            self._cache[cache_key] = (now, data, new_etag, resp_headers)
+            return (data, resp_headers) if return_headers else data
 
     async def get_repo_overview(self, owner: str, repo: str) -> RepoOverview:
         owner, repo = self.validate_owner(owner), self.validate_repo(repo)
@@ -141,31 +147,53 @@ class GitHubService:
         owner, repo = self.validate_owner(owner), self.validate_repo(repo)
         activity = RepoActivity()
 
-        # Commits
+        # Commits bounded to recent 90-day activity window
+        since_dt = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
         try:
-            commits = await self._request(f"/repos/{owner}/{repo}/commits", params={"per_page": 10})
+            commits = await self._request(
+                f"/repos/{owner}/{repo}/commits",
+                params={"since": since_dt, "per_page": 10},
+            )
             if isinstance(commits, list) and commits:
                 activity.recent_commits_count = len(commits)
                 activity.last_commit_date = commits[0].get("commit", {}).get("committer", {}).get("date")
-        except Exception as e:
-            logger.debug(f"No se pudieron leer commits: {e}")
+        except GitHubResourceNotFoundException:
+            # Empty repo or no commits on branch
+            pass
+        except (GitHubRateLimitException, GitHubApiException):
+            raise
 
-        # PRs
+        # PRs: count all open PRs using Link header pagination
         try:
-            prs = await self._request(f"/repos/{owner}/{repo}/pulls", params={"state": "open", "per_page": 1})
-            if isinstance(prs, list):
-                activity.open_pull_requests_count = len(prs)
-        except Exception as e:
-            logger.debug(f"No se pudieron leer PRs: {e}")
+            prs, headers = await self._request(
+                f"/repos/{owner}/{repo}/pulls",
+                params={"state": "open", "per_page": 1},
+                return_headers=True,
+            )
+            count = 0
+            if isinstance(prs, list) and prs:
+                link_header = headers.get("link", "")
+                match = re.search(r'[?&]page=(\d+)[^>]*>;\s*rel="last"', link_header)
+                if match:
+                    count = int(match.group(1))
+                else:
+                    count = len(prs)
+            activity.open_pull_requests_count = count
+        except GitHubResourceNotFoundException:
+            pass
+        except (GitHubRateLimitException, GitHubApiException):
+            raise
 
-        # Latest Release
+        # Latest Release: 404 is an expected absence case
         try:
             release = await self._request(f"/repos/{owner}/{repo}/releases/latest")
             if isinstance(release, dict):
                 activity.latest_release_tag = release.get("tag_name")
                 activity.latest_release_date = release.get("published_at")
-        except Exception:
+        except GitHubResourceNotFoundException:
             pass
+        except (GitHubRateLimitException, GitHubApiException):
+            raise
 
         return activity
 
@@ -174,10 +202,15 @@ class GitHubService:
         items: list[TechStackItem] = []
 
         try:
-            tree_data = await self._request(f"/repos/{owner}/{repo}/git/trees/HEAD")
+            tree_data = await self._request(
+                f"/repos/{owner}/{repo}/git/trees/HEAD",
+                params={"recursive": "1"},
+            )
             tree = [entry.get("path", "") for entry in tree_data.get("tree", []) if isinstance(entry, dict)]
-        except Exception:
+        except GitHubResourceNotFoundException:
             return items
+        except (GitHubRateLimitException, GitHubApiException):
+            raise
 
         files_map = {
             "Dockerfile": ("container", "Docker"),
@@ -187,12 +220,29 @@ class GitHubService:
             "requirements.txt": ("package_manager", "Python (pip)"),
             "Cargo.toml": ("package_manager", "Rust (Cargo)"),
             "go.mod": ("package_manager", "Go Modules"),
-            ".github": ("ci_cd", "GitHub Actions"),
             "Makefile": ("build_tool", "Make"),
         }
 
         for fname, (cat, name) in files_map.items():
-            if fname in tree or any(f.startswith(fname) for f in tree):
+            if fname in tree or any(f.endswith("/" + fname) for f in tree):
                 items.append(TechStackItem(category=cat, name=name, file_evidence=fname))
+
+        # Require an actual workflow file in .github/workflows before crediting GitHub Actions
+        gh_workflow = next(
+            (
+                f
+                for f in tree
+                if f.startswith(".github/workflows/") and (f.endswith(".yml") or f.endswith(".yaml"))
+            ),
+            None,
+        )
+        if gh_workflow:
+            items.append(
+                TechStackItem(
+                    category="ci_cd",
+                    name="GitHub Actions",
+                    file_evidence=gh_workflow,
+                )
+            )
 
         return items

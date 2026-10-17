@@ -12,14 +12,16 @@ from app import mcp_server
     [("..", "user"), ("octocat", ".."), ("octocat", "a/b"), ("octocat", "x?per_page=100"), ("-bad", "x"), ("", "x")],
 )
 def test_repo_info_rechaza_rutas(owner, repo, monkeypatch):
-    monkeypatch.setattr(mcp_server.httpx, "AsyncClient", None)  # no debe llegar a la red
+    monkeypatch.setattr(mcp_server.httpx, "AsyncClient", None, raising=False)
+    monkeypatch.setattr(mcp_server.github_service, "_request", None, raising=False)  # no debe llegar a la red
     with pytest.raises(ValueError):
         asyncio.run(mcp_server.github_repo_info(owner, repo))
 
 
 @pytest.mark.parametrize("username", ["../user", "..", "a/b", "user?x=1", ""])
 def test_user_repos_rechaza_rutas(username, monkeypatch):
-    monkeypatch.setattr(mcp_server.httpx, "AsyncClient", None)
+    monkeypatch.setattr(mcp_server.httpx, "AsyncClient", None, raising=False)
+    monkeypatch.setattr(mcp_server.github_service, "_request", None, raising=False)
     with pytest.raises(ValueError):
         asyncio.run(mcp_server.github_user_repos(username))
 

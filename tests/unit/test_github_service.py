@@ -76,3 +76,79 @@ async def test_get_repo_rate_limit():
     )
     with pytest.raises(GitHubRateLimitException):
         await svc.get_repo_overview("octocat", "limit")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_repo_activity_pagination_and_window():
+    svc = GitHubService(base_url="https://api.github.com")
+    # Commits
+    respx.get(url__regex=r"https://api\.github\.com/repos/octocat/repo/commits\?.*").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {"commit": {"committer": {"date": "2026-10-01T12:00:00Z"}}},
+                {"commit": {"committer": {"date": "2026-09-15T10:00:00Z"}}},
+            ],
+        )
+    )
+    # PRs with Link header indicating 42 open PRs
+    respx.get("https://api.github.com/repos/octocat/repo/pulls?state=open&per_page=1").mock(
+        return_value=httpx.Response(
+            200,
+            headers={
+                "Link": '<https://api.github.com/repos/octocat/repo/pulls?state=open&per_page=1&page=2>; rel="next", <https://api.github.com/repos/octocat/repo/pulls?state=open&per_page=1&page=42>; rel="last"'
+            },
+            json=[{"id": 1, "number": 1}],
+        )
+    )
+    # Release 404 (expected absence)
+    respx.get("https://api.github.com/repos/octocat/repo/releases/latest").mock(
+        return_value=httpx.Response(404, json={"message": "Not Found"})
+    )
+
+    activity = await svc.get_repo_activity("octocat", "repo")
+    assert activity.recent_commits_count == 2
+    assert activity.last_commit_date == "2026-10-01T12:00:00Z"
+    assert activity.open_pull_requests_count == 42
+    assert activity.latest_release_tag is None
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_repo_activity_propagates_rate_limit():
+    svc = GitHubService(base_url="https://api.github.com")
+    respx.get(url__regex=r"https://api\.github\.com/repos/octocat/repo/commits\?.*").mock(
+        return_value=httpx.Response(403, json={"message": "API rate limit exceeded"})
+    )
+    with pytest.raises(GitHubRateLimitException):
+        await svc.get_repo_activity("octocat", "repo")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_tech_stack_requires_workflow_file():
+    svc = GitHubService(base_url="https://api.github.com")
+
+    # Tree with bare .github directory only (no workflows)
+    respx.get("https://api.github.com/repos/octocat/repo1/git/trees/HEAD?recursive=1").mock(
+        return_value=httpx.Response(
+            200,
+            json={"tree": [{"path": ".github"}, {"path": ".github/ISSUE_TEMPLATE.md"}, {"path": "Dockerfile"}]},
+        )
+    )
+    stack1 = await svc.get_tech_stack("octocat", "repo1")
+    assert not any(t.name == "GitHub Actions" for t in stack1)
+    assert any(t.name == "Docker" for t in stack1)
+
+    # Tree with .github/workflows/ci.yml
+    respx.get("https://api.github.com/repos/octocat/repo2/git/trees/HEAD?recursive=1").mock(
+        return_value=httpx.Response(
+            200,
+            json={"tree": [{"path": ".github/workflows/ci.yml"}, {"path": "pyproject.toml"}]},
+        )
+    )
+    stack2 = await svc.get_tech_stack("octocat", "repo2")
+    assert any(t.name == "GitHub Actions" for t in stack2)
+    assert any(t.name == "Python (pyproject)" for t in stack2)
+

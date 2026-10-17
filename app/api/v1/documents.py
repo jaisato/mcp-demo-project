@@ -38,7 +38,7 @@ async def convert_document_endpoint(
     return {
         "document_id": doc.id,
         "result": result,
-        "download_url": f"/files/{result['filename']}",
+        "download_url": f"/api/v1/documents/{doc.id}/download",
     }
 
 
