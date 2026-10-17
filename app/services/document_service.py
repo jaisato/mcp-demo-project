@@ -216,12 +216,36 @@ class DocumentService:
         rendered = md.markdown(text.strip(), extensions=["extra", "sane_lists", "tables"])
         soup = BeautifulSoup(rendered, "html.parser")
 
-        for elem in soup.find_all(["p", "h1", "h2", "h3", "li", "pre", "table"], recursive=False):
+        for elem in soup.find_all(["p", "h1", "h2", "h3", "ul", "ol", "li", "pre", "table"], recursive=False):
             tag = elem.name
             if tag in {"h1", "h2"}:
                 story.append(Paragraph(html.escape(elem.get_text(strip=True)), h2_style))
             elif tag == "h3":
                 story.append(Paragraph(f"<b>{html.escape(elem.get_text(strip=True))}</b>", body_style))
+            elif tag in {"ul", "ol"}:
+                def _render_list(container, ordered: bool, depth: int = 0):
+                    for idx, li in enumerate(container.find_all("li", recursive=False), 1):
+                        prefix = f"{idx}. " if ordered else "• "
+                        if depth > 0:
+                            prefix = "    " * depth + ("- " if not ordered else f"{idx}. ")
+                        parts = []
+                        for child in li.children:
+                            if getattr(child, "name", None) not in {"ul", "ol"}:
+                                child_text = (
+                                    child.get_text(" ", strip=True)
+                                    if hasattr(child, "get_text")
+                                    else str(child).strip()
+                                )
+                                if child_text:
+                                    parts.append(child_text)
+                        li_text = " ".join(parts).strip()
+                        if li_text:
+                            story.append(Paragraph(f"{prefix}{html.escape(li_text)}", body_style))
+                        for sub in li.find_all(["ul", "ol"], recursive=False):
+                            _render_list(sub, ordered=(sub.name == "ol"), depth=depth + 1)
+
+                _render_list(elem, ordered=(tag == "ol"))
+                story.append(Spacer(1, 4))
             elif tag == "li":
                 bullet_text = f"• {html.escape(elem.get_text(' ', strip=True))}"
                 story.append(Paragraph(bullet_text, body_style))
