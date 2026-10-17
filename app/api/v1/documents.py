@@ -118,8 +118,12 @@ async def delete_document(
     if path.is_file():
         try:
             path.unlink()
-        except Exception:
-            pass
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"No se pudo eliminar el archivo físico del almacenamiento: {exc}",
+            ) from exc
 
     await repo.delete(doc)
     return {"status": "deleted", "document_id": document_id}
+
