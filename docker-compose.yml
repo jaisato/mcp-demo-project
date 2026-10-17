@@ -1,10 +1,29 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mcp-agent-demo-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: mcp_demo
+    ports:
+      - "5434:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d mcp_demo"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   app:
     build: .
     container_name: mcp-agent-demo-api
     environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/mcp_demo
       APP_OUTPUT_DIR: /data/outputs
-      MCP_SERVER_CMD: python -m app.mcp_server
+      MCP_SERVER_CMD: python -m app.mcp.server
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       OTEL_SERVICE_NAME: mcp-agent-demo-api
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
@@ -14,8 +33,14 @@ services:
       - "9100:9100"
     volumes:
       - ./data/outputs:/data/outputs
+      - ./app:/app/app
+      - ./tests:/app/tests
     depends_on:
-      - otel-collector
+      postgres:
+        condition: service_healthy
+      otel-collector:
+        condition: service_started
+    restart: unless-stopped
 
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.116.1
@@ -27,6 +52,7 @@ services:
       - "4317:4317"
       - "4318:4318"
       - "8889:8889"
+    restart: unless-stopped
 
   prometheus:
     image: prom/prometheus:v2.55.1
@@ -38,6 +64,7 @@ services:
     depends_on:
       - app
       - otel-collector
+    restart: unless-stopped
 
   grafana:
     image: grafana/grafana:11.4.0
@@ -51,3 +78,7 @@ services:
       - "3000:3000"
     depends_on:
       - prometheus
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

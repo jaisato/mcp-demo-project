@@ -1,2 +1,6 @@
 -r requirements.txt
-pypdf>=5.9,<6
+pytest>=8.3.0
+pytest-asyncio>=0.24.0
+respx>=0.22.0
+pypdf>=5.1.0
+ruff>=0.8.0

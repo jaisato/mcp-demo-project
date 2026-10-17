@@ -1,0 +1,305 @@
+from __future__ import annotations
+
+import html
+import logging
+import re
+import uuid
+from pathlib import Path
+
+import markdown as md
+from bs4 import BeautifulSoup
+from docx import Document
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from app.config import settings
+from app.core.exceptions import DocumentProcessingException
+
+logger = logging.getLogger(__name__)
+
+SUPPORTED_FORMATS = {"markdown", "md", "html", "pdf", "docx", "txt"}
+
+
+def slugify(value: str) -> str:
+    value = re.sub(r"[^a-zA-Z0-9_-]+", "-", value.strip().lower()).strip("-")
+    return value[:50] or "document"
+
+
+class DocumentService:
+    def __init__(self, output_dir: str | Path | None = None):
+        self.output_dir = Path(output_dir or settings.output_dir)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def convert(
+        self,
+        text: str,
+        target_format: str = "html",
+        title: str = "Documento generado por MCP",
+    ) -> dict:
+        fmt = target_format.lower().lstrip(".")
+        if fmt == "md":
+            fmt = "markdown"
+
+        if fmt not in SUPPORTED_FORMATS:
+            raise DocumentProcessingException(
+                f"Formato no soportado: '{target_format}'. Formatos validos: {', '.join(sorted(SUPPORTED_FORMATS))}"
+            )
+
+        if not text or not text.strip():
+            raise DocumentProcessingException("El contenido del documento no puede estar vacio.")
+
+        file_id = f"{slugify(title)}-{uuid.uuid4().hex[:8]}"
+
+        if fmt == "markdown":
+            path = self._generate_markdown(text, title, file_id)
+        elif fmt == "html":
+            path = self._generate_html(text, title, file_id)
+        elif fmt == "txt":
+            path = self._generate_txt(text, title, file_id)
+        elif fmt == "docx":
+            path = self._generate_docx(text, title, file_id)
+        else:
+            path = self._generate_pdf(text, title, file_id)
+
+        size_bytes = path.stat().st_size
+        return {
+            "id": file_id,
+            "filename": path.name,
+            "format": path.suffix.lstrip("."),
+            "path": str(path),
+            "size_bytes": size_bytes,
+            "title": title,
+        }
+
+    def _generate_markdown(self, text: str, title: str, file_id: str) -> Path:
+        path = self.output_dir / f"{file_id}.md"
+        content = f"# {title}\n\n{text.strip()}\n"
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def _generate_html(self, text: str, title: str, file_id: str) -> Path:
+        path = self.output_dir / f"{file_id}.html"
+        body_html = md.markdown(text.strip(), extensions=["extra", "sane_lists", "tables"])
+        html_content = f"""<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{html.escape(title)}</title>
+    <style>
+        body {{
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f8fafc;
+            color: #1e293b;
+            margin: 0;
+            padding: 2.5rem 1rem;
+            line-height: 1.6;
+        }}
+        .container {{
+            max-width: 860px;
+            margin: 0 auto;
+            background: #ffffff;
+            padding: 3rem;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+        }}
+        h1, h2, h3 {{ color: #0f172a; margin-top: 1.8rem; }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin: 1.5rem 0;
+        }}
+        th, td {{
+            padding: 0.75rem 1rem;
+            border: 1px solid #e2e8f0;
+            text-align: left;
+        }}
+        th {{ background-color: #f1f5f9; font-weight: 600; }}
+        code {{
+            background: #f1f5f9;
+            padding: 0.2rem 0.4rem;
+            border-radius: 4px;
+            font-family: monospace;
+            font-size: 0.9em;
+        }}
+        pre {{
+            background: #0f172a;
+            color: #f8fafc;
+            padding: 1rem;
+            border-radius: 8px;
+            overflow-x: auto;
+        }}
+        pre code {{ background: transparent; color: inherit; }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>{html.escape(title)}</h1>
+        {body_html}
+    </div>
+</body>
+</html>"""
+        path.write_text(html_content, encoding="utf-8")
+        return path
+
+    def _generate_txt(self, text: str, title: str, file_id: str) -> Path:
+        path = self.output_dir / f"{file_id}.txt"
+        sep = "=" * max(len(title), 40)
+        content = f"{title}\n{sep}\n\n{text.strip()}\n"
+        path.write_text(content, encoding="utf-8")
+        return path
+
+    def _generate_docx(self, text: str, title: str, file_id: str) -> Path:
+        path = self.output_dir / f"{file_id}.docx"
+        doc = Document()
+        doc.add_heading(title, level=1)
+        for block in text.strip().split("\n\n"):
+            clean = block.strip()
+            if not clean:
+                continue
+            if clean.startswith("### "):
+                doc.add_heading(clean[4:], level=3)
+            elif clean.startswith("## "):
+                doc.add_heading(clean[3:], level=2)
+            elif clean.startswith("# "):
+                doc.add_heading(clean[2:], level=1)
+            elif clean.startswith("- ") or clean.startswith("* "):
+                for line in clean.split("\n"):
+                    line = line.strip()
+                    if line.startswith(("- ", "* ")):
+                        doc.add_paragraph(line[2:], style="List Bullet")
+                    else:
+                        doc.add_paragraph(line)
+            else:
+                doc.add_paragraph(clean)
+        doc.save(path)
+        return path
+
+    def _generate_pdf(self, text: str, title: str, file_id: str) -> Path:
+        path = self.output_dir / f"{file_id}.pdf"
+        styles = getSampleStyleSheet()
+
+        title_style = ParagraphStyle(
+            "DocTitle",
+            parent=styles["Title"],
+            fontSize=22,
+            leading=26,
+            textColor=colors.HexColor("#0f172a"),
+            alignment=0,
+            spaceAfter=12,
+        )
+        h2_style = ParagraphStyle(
+            "DocH2",
+            parent=styles["Heading2"],
+            fontSize=14,
+            leading=18,
+            textColor=colors.HexColor("#1e3a8a"),
+            spaceBefore=14,
+            spaceAfter=6,
+        )
+        body_style = ParagraphStyle(
+            "DocBody",
+            parent=styles["BodyText"],
+            fontSize=10,
+            leading=14,
+            textColor=colors.HexColor("#334155"),
+            spaceAfter=6,
+        )
+
+        story = [
+            Paragraph(html.escape(title), title_style),
+            HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#2563eb"), spaceAfter=14),
+        ]
+
+        rendered = md.markdown(text.strip(), extensions=["extra", "sane_lists", "tables"])
+        soup = BeautifulSoup(rendered, "html.parser")
+
+        for elem in soup.find_all(["p", "h1", "h2", "h3", "ul", "ol", "li", "pre", "table"], recursive=False):
+            tag = elem.name
+            if tag in {"h1", "h2"}:
+                story.append(Paragraph(html.escape(elem.get_text(strip=True)), h2_style))
+            elif tag == "h3":
+                story.append(Paragraph(f"<b>{html.escape(elem.get_text(strip=True))}</b>", body_style))
+            elif tag in {"ul", "ol"}:
+                def _render_list(container, ordered: bool, depth: int = 0):
+                    for idx, li in enumerate(container.find_all("li", recursive=False), 1):
+                        prefix = f"{idx}. " if ordered else "• "
+                        if depth > 0:
+                            prefix = "    " * depth + ("- " if not ordered else f"{idx}. ")
+                        parts = []
+                        for child in li.children:
+                            if getattr(child, "name", None) not in {"ul", "ol"}:
+                                child_text = (
+                                    child.get_text(" ", strip=True)
+                                    if hasattr(child, "get_text")
+                                    else str(child).strip()
+                                )
+                                if child_text:
+                                    parts.append(child_text)
+                        li_text = " ".join(parts).strip()
+                        if li_text:
+                            story.append(Paragraph(f"{prefix}{html.escape(li_text)}", body_style))
+                        for sub in li.find_all(["ul", "ol"], recursive=False):
+                            _render_list(sub, ordered=(sub.name == "ol"), depth=depth + 1)
+
+                _render_list(elem, ordered=(tag == "ol"))
+                story.append(Spacer(1, 4))
+            elif tag == "li":
+                bullet_text = f"• {html.escape(elem.get_text(' ', strip=True))}"
+                story.append(Paragraph(bullet_text, body_style))
+            elif tag == "table":
+                rows = []
+                for tr in elem.find_all("tr"):
+                    row_data = [
+                        Paragraph(html.escape(td.get_text(strip=True)), body_style) for td in tr.find_all(["th", "td"])
+                    ]
+                    if row_data:
+                        rows.append(row_data)
+                if rows:
+                    t = Table(rows, colWidths=None)
+                    t.setStyle(
+                        TableStyle(
+                            [
+                                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
+                                ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#0f172a")),
+                                ("ALIGN", (0, 0), (-1, -1), "LEFT"),
+                                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
+                            ]
+                        )
+                    )
+                    story.append(t)
+                    story.append(Spacer(1, 8))
+            else:
+                p_text = elem.get_text(" ", strip=True)
+                if p_text:
+                    story.append(Paragraph(html.escape(p_text), body_style))
+                story.append(Spacer(1, 4))
+
+        SimpleDocTemplate(
+            str(path),
+            pagesize=A4,
+            leftMargin=36,
+            rightMargin=36,
+            topMargin=36,
+            bottomMargin=36,
+            title=title,
+        ).build(story)
+
+        return path
+
+
+def convert_text(text: str, target_format: str, title: str, output_dir: str | Path | None = None) -> dict:
+    svc = DocumentService(output_dir=output_dir)
+    res = svc.convert(text=text, target_format=target_format, title=title)
+    return {
+        "file_id": res["id"],
+        "filename": res["filename"],
+        "format": res["format"],
+        "path": res["path"],
+        "size_bytes": res["size_bytes"],
+    }

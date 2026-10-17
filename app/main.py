@@ -1,48 +1,104 @@
 from __future__ import annotations
 
-import os
+import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent import DemoAgent
-from app.mcp_client import McpToolError, call_tool, list_tools
-from app.observability import AGENT_RUNS, REQUESTS, setup_observability, timed_operation
+from app.api.router import api_v1_router
+from app.config import settings
+from app.core.exceptions import (
+    DocumentProcessingException,
+    GitHubApiException,
+    McpDemoException,
+    McpToolError,
+)
+from app.core.logging import setup_logging
+from app.core.observability import (
+    AGENT_RUNS,
+    REQUESTS,
+    setup_observability,
+    timed_operation,
+)
+from app.db.database import get_optional_db, init_db
+from app.domain.document import ConvertRequest
+from app.mcp.client import call_tool, list_tools
+from app.services.agent_engine import AgentEngine
 
-app = FastAPI(title="MCP Agent Demo", version="0.1.0")
-setup_observability(app)
-agent = DemoAgent()
-OUTPUT_DIR = Path(os.getenv("APP_OUTPUT_DIR", "/data/outputs"))
+OUTPUT_DIR = Path(settings.output_dir)
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    setup_logging()
+    setup_observability(app)
+    try:
+        await init_db()
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            f"No se pudo conectar a la base de datos en inicio ({exc}). Se reintentara en la primera peticion."
+        )
+    yield
+
+
+app = FastAPI(
+    title=settings.APP_NAME,
+    version=settings.APP_VERSION,
+    description="RepoLens MCP Suite: Herramientas MCP, auditoria tecnica de repositorios y generacion de informes ejecutivos.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# Exception Handlers
 @app.exception_handler(McpToolError)
-async def mcp_tool_error(_: Request, exc: McpToolError):
+async def mcp_tool_error_handler(_: Request, exc: McpToolError):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
 
 
-class ChatRequest(BaseModel):
-    message: str = Field(..., examples=["Analiza modelcontextprotocol/python-sdk"])
-    options: dict[str, Any] = Field(default_factory=dict)
+@app.exception_handler(GitHubApiException)
+async def github_api_error_handler(_: Request, exc: GitHubApiException):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "details": exc.details})
 
 
-class ConvertRequest(BaseModel):
-    text: str
-    target_format: str = Field("html", pattern="^(markdown|md|html|pdf|docx|txt)$")
-    title: str = "Documento generado por MCP"
+@app.exception_handler(DocumentProcessingException)
+async def document_error_handler(_: Request, exc: DocumentProcessingException):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
 
 
-class GitHubRepoRequest(BaseModel):
-    owner: str
-    repo: str
+@app.exception_handler(McpDemoException)
+async def mcp_demo_error_handler(_: Request, exc: McpDemoException):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+
+
+# Include V1 Router
+app.include_router(api_v1_router, prefix=settings.API_V1_PREFIX)
+
+
+# --- Endpoints Principales y de Compatibilidad Retroactiva ---
 
 
 @app.get("/health")
 async def health():
     REQUESTS.labels("health").inc()
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "app": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+    }
 
 
 @app.get("/mcp/tools")
@@ -51,41 +107,77 @@ async def tools():
     return {"tools": await list_tools()}
 
 
+class ChatRequestLegacy(BaseModel):
+    message: str = Field(..., examples=["Analiza modelcontextprotocol/python-sdk"])
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
 @app.post("/chat")
-async def chat(payload: ChatRequest):
+async def legacy_chat(payload: ChatRequestLegacy, db: AsyncSession | None = Depends(get_optional_db)):
     REQUESTS.labels("chat").inc()
     with timed_operation("agent_run"):
-        result = await agent.run(payload.message, payload.options)
-    AGENT_RUNS.labels(result["intent"]).inc()
-    tool_result = result.get("tool_result")
+        engine = AgentEngine(db=db)
+        result = await engine.run(payload.message, payload.options)
+    AGENT_RUNS.labels(result.intent).inc()
+
+    res = result.model_dump()
+    tool_result = res.get("data")
+    if result.intent == "github_user_repos" and isinstance(tool_result, dict) and "repos" in tool_result:
+        tool_result = tool_result["repos"]
+    res["tool_result"] = tool_result
     if isinstance(tool_result, dict) and tool_result.get("filename"):
-        result["download_url"] = f"/files/{tool_result['filename']}"
-    return result
+        res["download_url"] = f"/files/{tool_result['filename']}"
+    return res
 
 
 @app.post("/convert")
-async def convert(payload: ConvertRequest):
+async def legacy_convert(payload: ConvertRequest):
     REQUESTS.labels("convert").inc()
     with timed_operation("mcp_convert_document"):
         result = await call_tool("convert_document", payload.model_dump())
     return {"result": result, "download_url": f"/files/{result['filename']}"}
 
 
+class GitHubRepoLegacyRequest(BaseModel):
+    owner: str
+    repo: str
+
+
 @app.post("/github/repo")
-async def github_repo(payload: GitHubRepoRequest):
+async def legacy_github_repo(payload: GitHubRepoLegacyRequest):
     REQUESTS.labels("github_repo").inc()
+    from app.core.exceptions import GitHubValidationException
+    from app.services.github_service import GitHubService
+
+    try:
+        GitHubService.validate_owner(payload.owner)
+        GitHubService.validate_repo(payload.repo)
+    except ValueError as exc:
+        raise GitHubValidationException(message=str(exc)) from exc
+
     with timed_operation("mcp_github_repo_info"):
         result = await call_tool("github_repo_info", payload.model_dump())
     return {"result": result}
 
 
+
 @app.get("/files/{filename}")
-async def download(filename: str):
+async def legacy_download(filename: str, db: AsyncSession | None = Depends(get_optional_db)):
     REQUESTS.labels("files").inc()
-    # Solo el ultimo componente: la contencion no debe depender de que el
-    # router no deje pasar separadores.
     safe_name = Path(filename).name
     path = OUTPUT_DIR / safe_name
     if not safe_name or not path.is_file():
         raise HTTPException(status_code=404, detail="Fichero no encontrado")
+
+    if db is not None:
+        try:
+            from app.db.repository import DocumentRepository
+
+            repo = DocumentRepository(db)
+            doc = await repo.get_by_filename(safe_name)
+            if doc:
+                await repo.increment_download(doc)
+        except Exception as exc:
+            logging.getLogger(__name__).debug(f"No se pudo registrar descarga en BD para {safe_name}: {exc}")
+
     return FileResponse(path, filename=safe_name)

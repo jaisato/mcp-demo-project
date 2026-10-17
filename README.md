@@ -1,304 +1,215 @@
-# MCP Agent Demo: FastAPI + MCP tools + GitHub API + conversión documental
+# RepoLens MCP Suite: FastAPI + Model Context Protocol + PostgreSQL
 
-Proyecto pequeño y ejecutable para probar un flujo real con **Model Context Protocol (MCP)**:
+Una plataforma completa y extensible construida sobre **Model Context Protocol (MCP)** para la auditoría técnica de repositorios de software, evaluación de salud/riesgos y generación automatizada de informes ejecutivos en múltiples formatos (PDF, DOCX, HTML, Markdown y TXT).
 
-- Un **servidor MCP** en Python expone tools.
-- Un **cliente MCP** usa transporte `stdio` para invocar esas tools.
-- Un **agente mínimo** decide qué tool usar según la petición.
-- Una **API REST FastAPI** permite interactuar con el agente desde HTTP.
-- Observabilidad básica con **OpenTelemetry Collector**, **Prometheus** y **Grafana**.
+---
 
-La demo implementa estas tools MCP:
+## 🌟 Características Principales
 
-| Tool MCP | Qué hace |
-|---|---|
-| `github_repo_info` | Consulta metadatos públicos de un repositorio GitHub. |
-| `github_user_repos` | Lista repositorios públicos recientes de un usuario u organización. |
-| `convert_document` | Convierte texto plano/Markdown a `markdown`, `html`, `pdf`, `docx` o `txt`. |
+- **Servidor MCP Completo (`app.mcp.server`)**:
+  - **Tools**:
+    - `github_repo_info`: Metadatos, estrellas, forks, lenguaje y licencia.
+    - `github_user_repos`: Listado de repositorios públicos por usuario u organización.
+    - `github_repo_activity`: Análisis de commits recientes, releases y pull requests.
+    - `github_tech_stack`: Detección heurística del stack (Docker, CI/CD, Python, Node, Go, Rust).
+    - `repo_health_audit`: Evaluación ponderada del Health Score (0-100) en 4 áreas clave.
+    - `convert_document`: Conversión documental avanzada con formato visual corporativo.
+    - `generate_audit_report`: Herramienta compuesta end-to-end (auditoría + generación directa).
+  - **Recursos (`@mcp.resource`)**:
+    - `repo://{owner}/{repo}/overview`: Acceso directo al overview del repositorio.
+  - **Prompts (`@mcp.prompt`)**:
+    - `audit_repository`: Plantilla guiada para auditorías asistidas por LLMs.
+- **Orquestador de Agente Multi-Paso (`AgentEngine`)**:
+  - Clasificador inteligente de intenciones.
+  - Ejecución encadenada de pipelines (auditar repo -> calcular score -> maquetar informe -> generar PDF).
+  - Trazabilidad paso a paso de cada tool ejecutada.
+  - Memoria conversacional indexada por `session_id`.
+- **Capa de Datos Asíncrona con PostgreSQL**:
+  - Modelado con **SQLAlchemy 2.0 Async** y **asyncpg**.
+  - Histórico de auditorías, registro y gestión de documentos generados y sesiones de chat.
+- **Motor Documental Avanzado**:
+  - PDF profesional con **ReportLab** (encabezados, tablas formateadas con bordes, insignias y numeración).
+  - Soporte DOCX, HTML5 semántico, Markdown y TXT.
+  - Descargas seguras con prevención de ataques Path Traversal.
+- **Observabilidad de Producción**:
+  - Métricas de negocio en Prometheus (`:9100/metrics` y `:9090`).
+  - Trazas distribuidas con OpenTelemetry Collector (`:4317`).
+  - Paneles preconfigurados en Grafana (`:3000`).
 
-## Arquitectura
+---
 
-```text
-Usuario / curl / frontend futuro
-        |
-        v
-FastAPI REST (:8000)
-        |
-        v
-DemoAgent
-        |
-        v
-MCP Client stdio
-        |
-        v
-MCP Server: app.mcp_server
-        |---------------------> GitHub Public API
-        |
-        |---------------------> Conversor local de documentos
-                              /data/outputs
-```
-
-## Stack usado
-
-- Python 3.11
-- FastAPI
-- `mcp` Python SDK con `mcp.server.fastmcp.FastMCP`
-- HTTPX
-- ReportLab para PDF
-- python-docx para DOCX
-- Markdown + BeautifulSoup para HTML/texto
-- OpenTelemetry SDK + Collector
-- Prometheus + Grafana
-- Docker Compose
-
-## Requisitos
-
-En Windows con WSL2 Ubuntu:
-
-```bash
-sudo apt update
-sudo apt install -y make curl unzip
-```
-
-También necesitas Docker Desktop con integración WSL2 activada.
-
-## Puesta en marcha local
-
-```bash
-cd mcp-demo-project
-make up
-```
-
-Comprobar salud:
-
-```bash
-curl http://localhost:8000/health
-```
-
-Abrir documentación OpenAPI:
+## 🏗️ Arquitectura por Capas
 
 ```text
-http://localhost:8000/docs
+mcp-demo-project/
+├── app/
+│   ├── config.py                 # Configuracion tipada con Pydantic Settings
+│   ├── main.py                   # FastAPI Application Gateway & Lifespan
+│   ├── core/                     # Excepciones, logging y observabilidad
+│   │   ├── exceptions.py
+│   │   ├── logging.py
+│   │   └── observability.py
+│   ├── db/                       # Base de datos PostgreSQL asincrona
+│   │   ├── database.py
+│   │   ├── models.py
+│   │   └── repository.py
+│   ├── domain/                   # Esquemas y contratos de datos Pydantic v2
+│   │   ├── agent.py
+│   │   ├── audit.py
+│   │   ├── document.py
+│   │   └── github.py
+│   ├── services/                 # Logica de negocio pura
+│   │   ├── agent_engine.py       # Orquestador multi-paso
+│   │   ├── audit_service.py      # Calculo de Health Score y riesgos
+│   │   ├── document_service.py   # Motor documental (PDF, DOCX, HTML, MD, TXT)
+│   │   └── github_service.py     # Cliente GitHub con ETag cache y rate limits
+│   ├── mcp/                      # Ecosistema Model Context Protocol
+│   │   ├── server.py             # Servidor FastMCP (Tools, Resources, Prompts)
+│   │   └── client.py             # Cliente MCP y session manager
+│   └── api/                      # REST API V1 modular
+│       ├── router.py             # Router unificado
+│       └── v1/
+│           ├── agent.py          # /api/v1/agent/chat
+│           ├── audits.py         # /api/v1/audits
+│           ├── documents.py      # /api/v1/documents
+│           ├── github.py         # /api/v1/github
+│           └── mcp.py            # /api/v1/mcp
+├── tests/                        # Suite exhaustiva de pruebas (>40 tests)
+│   ├── conftest.py
+│   ├── unit/                     # Pruebas unitarias de servicios
+│   ├── integration/              # Pruebas de base de datos y MCP
+│   └── api/                      # Pruebas de endpoints REST
+├── data/
+│   └── outputs/                  # Almacenamiento local de documentos
+├── docker-compose.yml            # Stack completo (App + Postgres + Otel + Prom + Grafana)
+├── Dockerfile                    # Imagen optimizada Python 3.12-slim
+└── Makefile                      # Atajos de gestion y pruebas
 ```
 
-Servicios:
+---
 
-| Servicio | URL |
-|---|---|
-| API REST | `http://localhost:8000` |
-| OpenAPI | `http://localhost:8000/docs` |
-| Prometheus | `http://localhost:9090` |
-| Grafana | `http://localhost:3000` |
+## 🚀 Puesta en Marcha con Docker (WSL2 Ubuntu)
 
-Credenciales Grafana:
+### 1. Requisitos
+- Docker Desktop con integración WSL2 activada (o Docker Engine nativo en Ubuntu).
+- Python 3.12+ (para desarrollo local).
 
-```text
-usuario: admin
-password: admin
-```
-
-## Uso rápido
-
-### 1. Listar tools MCP disponibles
-
-```bash
-make tools
-```
-
-Equivalente:
-
-```bash
-curl -s http://localhost:8000/mcp/tools | python -m json.tool
-```
-
-### 2. Consultar un repositorio GitHub vía MCP
-
-```bash
-make github
-```
-
-Equivalente:
-
-```bash
-curl -s -X POST http://localhost:8000/github/repo \
-  -H 'Content-Type: application/json' \
-  -d '{"owner":"modelcontextprotocol","repo":"python-sdk"}' | python -m json.tool
-```
-
-### 3. Convertir texto a PDF vía MCP
-
-```bash
-make convert
-```
-
-Equivalente:
-
-```bash
-curl -s -X POST http://localhost:8000/convert \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "title":"Demo MCP",
-    "target_format":"pdf",
-    "text":"# Hola MCP\n\nEste documento se genera usando una tool MCP."
-  }' | python -m json.tool
-```
-
-La respuesta incluye un `download_url`, por ejemplo:
-
-```json
-{
-  "download_url": "/files/demo-mcp-abc12345.pdf"
-}
-```
-
-Descarga:
-
-```bash
-curl -L -o demo.pdf http://localhost:8000/files/NOMBRE_DEVUELTO.pdf
-```
-
-Los ficheros generados quedan en:
-
-```text
-./data/outputs
-```
-
-### 4. Chat con agente
-
-```bash
-make chat
-```
-
-Ejemplo GitHub:
-
-```bash
-curl -s -X POST http://localhost:8000/chat \
-  -H 'Content-Type: application/json' \
-  -d '{"message":"Analiza modelcontextprotocol/python-sdk"}' | python -m json.tool
-```
-
-Ejemplo conversión:
-
-```bash
-curl -s -X POST http://localhost:8000/chat \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "message":"Convierte a docx este texto: # Informe\n\nContenido generado desde el agente.",
-    "options":{"title":"Informe agente MCP"}
-  }' | python -m json.tool
-```
-
-## Token GitHub opcional
-
-La API pública de GitHub funciona sin token, pero tiene límites de rate limit más bajos.
-
-Puedes crear un `.env`:
-
+### 2. Variables de Entorno
+Copia el archivo de ejemplo:
 ```bash
 cp .env.example .env
 ```
+*(Opcional)* Si quieres consultar repositorios privados o disponer de una cuota de 5,000 peticiones/hora en GitHub, define `GITHUB_TOKEN=ghp_xxx` en `.env`.
 
-Contenido:
-
-```text
-GITHUB_TOKEN=ghp_xxx
-```
-
-No es obligatorio para probar la demo.
-
-## Observabilidad
-
-La app expone métricas Prometheus en:
-
-```text
-http://localhost:9100/metrics
-```
-
-Métricas incluidas:
-
-- `mcp_demo_requests_total`
-- `mcp_demo_agent_runs_total`
-- `mcp_demo_tool_latency_seconds`
-
-Prometheus scrapea la app y el collector. Grafana viene con Prometheus preconfigurado como datasource.
-
-Consulta Prometheus de ejemplo:
-
-```promql
-sum by (endpoint) (mcp_demo_requests_total)
-```
-
-Latencia de operaciones:
-
-```promql
-histogram_quantile(0.95, sum(rate(mcp_demo_tool_latency_seconds_bucket[5m])) by (le, operation))
-```
-
-## Tests
-
+### 3. Levantar el Stack Completo
 ```bash
+make up
+# o directamente: docker compose up -d --build
+```
+
+Servicios levantados:
+| Servicio | URL | Descripcion |
+|---|---|---|
+| **API REST & Swagger** | `http://localhost:8000/docs` | Documentación interactiva OpenAPI |
+| **PostgreSQL** | `localhost:5434` | Base de datos relacional (`mcp_demo`) |
+| **Métricas Prometheus** | `http://localhost:9090` | Servidor de métricas |
+| **Grafana Dashboard** | `http://localhost:3000` | admin / admin |
+| **Prometheus Exporter**| `http://localhost:9100/metrics` | Métricas directas de la app |
+
+---
+
+## 🧪 Pruebas Automatizadas
+
+Ejecutar la suite completa de pruebas:
+```bash
+# En el contenedor Docker
 make test
+
+# O localmente en WSL2 con el entorno virtual:
+make test-local
+make test-cov
 ```
 
-## Comandos útiles
+La suite incluye 44+ tests cubriendo:
+- Generación y estructura binaria de PDFs, DOCX, HTML y Markdown.
+- Lógica de cálculo matemático del Health Score de repositorios.
+- Validación de entradas y prevención de inyecciones en GitHub.
+- Orquestación multi-paso del agente conversacional.
+- Operaciones CRUD asíncronas de repositorios de base de datos.
+- Bloqueo de ataques Path Traversal (`/files/..`).
+
+---
+
+## 📖 Ejemplos de Uso Práctico
+
+### 1. Auditar un repositorio y generar informe ejecutivo PDF
+```bash
+curl -s -X POST http://localhost:8000/api/v1/audits \
+  -H "Content-Type: application/json" \
+  -d '{
+    "owner": "modelcontextprotocol",
+    "repo": "python-sdk",
+    "generate_document": true,
+    "document_format": "pdf"
+  }' | python -m json.tool
+```
+
+Respuesta:
+```json
+{
+  "audit_id": "8a32b123-...",
+  "owner": "modelcontextprotocol",
+  "repo": "python-sdk",
+  "health_score": 88.0,
+  "grade": "A",
+  "download_url": "/files/auditoria-modelcontextprotocol-python-sdk-a1b2c3d4.pdf"
+}
+```
+
+### 2. Conversación multi-paso con el Agente MCP
+```bash
+curl -s -X POST http://localhost:8000/api/v1/agent/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message": "Audita el repositorio octocat/Hello-World y genera un informe en pdf"}' | python -m json.tool
+```
+
+El agente:
+1. Detecta la intención y los parámetros de repositorio.
+2. Invoca la tool MCP `repo_health_audit`.
+3. Almacena la auditoría en PostgreSQL.
+4. Invoca la tool MCP `convert_document` para generar el PDF.
+5. Almacena el documento y registra el turno en el historial de chat.
+6. Devuelve la traza de ejecución de herramientas y el enlace de descarga.
+
+### 3. Listar herramientas MCP disponibles
+```bash
+make tools
+# o: curl -s http://localhost:8000/api/v1/mcp/tools | python -m json.tool
+```
+
+### 4. Convertir texto/markdown a cualquier formato
+```bash
+curl -s -X POST http://localhost:8000/api/v1/documents/convert \
+  -H "Content-Type: application/json" \
+  -d '{
+    "title": "Informe Técnico",
+    "target_format": "docx",
+    "text": "# Titulo\n\n- Punto 1\n- Punto 2"
+  }' | python -m json.tool
+```
+
+---
+
+## 🛠️ Comandos de Gestión (Makefile)
 
 ```bash
-make build    # construir imagen
-make up       # levantar stack
-make logs     # logs de la API
-make down     # parar stack
-make clean    # borrar documentos generados
-```
-
-## Estructura
-
-```text
-.
-├── app
-│   ├── agent.py              # Agente determinista que decide la tool MCP
-│   ├── converters.py         # Conversión markdown/html/pdf/docx/txt
-│   ├── main.py               # API REST FastAPI
-│   ├── mcp_client.py         # Cliente MCP stdio
-│   ├── mcp_server.py         # Servidor MCP con tools
-│   └── observability.py      # Prometheus + OpenTelemetry
-├── data/outputs              # Salidas generadas
-├── tests
-├── docker-compose.yml
-├── Dockerfile
-├── Makefile
-├── prometheus.yml
-├── otel-collector-config.yml
-└── README.md
-```
-
-## Notas de diseño
-
-Esta demo evita depender de un LLM local para que sea rápida y reproducible. El agente es deliberadamente simple, pero la integración MCP es real: el cliente inicializa una sesión MCP y llama tools expuestas por el servidor.
-
-Evoluciones naturales:
-
-1. Sustituir `DemoAgent` por LangGraph o LlamaIndex.
-2. Añadir un modelo local Hugging Face para planificación y respuesta final.
-3. Cambiar transporte MCP `stdio` por HTTP/SSE cuando tu cliente MCP lo requiera.
-4. Añadir autenticación a FastAPI.
-5. Añadir persistencia de conversaciones en PostgreSQL.
-
-## Resolución de problemas
-
-### `Could not connect to Docker daemon`
-
-Arranca Docker Desktop y verifica integración WSL2.
-
-### GitHub devuelve rate limit
-
-Configura `GITHUB_TOKEN` en `.env`.
-
-### No se descarga el fichero
-
-Verifica que existe en `./data/outputs` y que estás usando exactamente el nombre devuelto por la API.
-
-### Ver logs
-
-```bash
-make logs
+make build       # Construir imágenes de Docker
+make up          # Levantar todos los servicios en segundo plano
+make down        # Detener y desmontar contenedores
+make logs        # Ver logs en tiempo real de la API
+make test        # Ejecutar tests dentro de Docker
+make test-local  # Ejecutar tests localmente en WSL2 (.venv)
+make test-cov    # Medir cobertura de código con pytest-cov
+make lint        # Validar estilo de código con ruff
+make clean       # Limpiar documentos temporales en data/outputs
 ```
