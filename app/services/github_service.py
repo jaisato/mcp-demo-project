@@ -236,6 +236,43 @@ class GitHubService:
             ),
             None,
         )
+
+        # Handle truncated Git trees for very large repositories
+        if tree_data.get("truncated"):
+            # Ensure root configuration files weren't omitted
+            try:
+                root_contents = await self._request(f"/repos/{owner}/{repo}/contents")
+                if isinstance(root_contents, list):
+                    root_names = {e.get("name") for e in root_contents if isinstance(e, dict)}
+                    for fname, (cat, name) in files_map.items():
+                        if fname in root_names and not any(it.name == name for it in items):
+                            items.append(TechStackItem(category=cat, name=name, file_evidence=fname))
+            except GitHubResourceNotFoundException:
+                pass
+            except (GitHubRateLimitException, GitHubApiException):
+                raise
+
+            # If no workflow file was in the partial tree, check .github/workflows explicitly
+            if not gh_workflow:
+                try:
+                    wf_contents = await self._request(f"/repos/{owner}/{repo}/contents/.github/workflows")
+                    if isinstance(wf_contents, list):
+                        wf_entry = next(
+                            (
+                                e.get("name", "")
+                                for e in wf_contents
+                                if isinstance(e, dict)
+                                and (e.get("name", "").endswith(".yml") or e.get("name", "").endswith(".yaml"))
+                            ),
+                            None,
+                        )
+                        if wf_entry:
+                            gh_workflow = f".github/workflows/{wf_entry}"
+                except GitHubResourceNotFoundException:
+                    pass
+                except (GitHubRateLimitException, GitHubApiException):
+                    raise
+
         if gh_workflow:
             items.append(
                 TechStackItem(

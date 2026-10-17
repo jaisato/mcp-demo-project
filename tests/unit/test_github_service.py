@@ -152,3 +152,37 @@ async def test_get_tech_stack_requires_workflow_file():
     assert any(t.name == "GitHub Actions" for t in stack2)
     assert any(t.name == "Python (pyproject)" for t in stack2)
 
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_tech_stack_handles_truncated_tree():
+    svc = GitHubService(base_url="https://api.github.com")
+
+    # Tree is truncated and omitted root files and workflows
+    respx.get("https://api.github.com/repos/octocat/huge/git/trees/HEAD?recursive=1").mock(
+        return_value=httpx.Response(
+            200,
+            json={"truncated": True, "tree": [{"path": "src/index.js"}]},
+        )
+    )
+    # Query for root contents resolves root files
+    respx.get("https://api.github.com/repos/octocat/huge/contents").mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"name": "Dockerfile"}, {"name": "package.json"}],
+        )
+    )
+    # Query for .github/workflows resolves actions
+    respx.get("https://api.github.com/repos/octocat/huge/contents/.github/workflows").mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"name": "build.yml"}],
+        )
+    )
+
+    stack = await svc.get_tech_stack("octocat", "huge")
+    assert any(t.name == "Docker" for t in stack)
+    assert any(t.name == "Node.js / npm" for t in stack)
+    assert any(t.name == "GitHub Actions" for t in stack)
+
+
