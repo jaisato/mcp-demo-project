@@ -1,0 +1,50 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    APP_NAME: str = "RepoLens MCP Suite"
+    APP_VERSION: str = "0.2.0"
+    API_V1_PREFIX: str = "/api/v1"
+
+    # Database
+    DATABASE_URL: str = os.getenv(
+        "DATABASE_URL",
+        "postgresql+asyncpg://postgres:postgres@localhost:5434/mcp_demo",
+    )
+    DATABASE_POOL_SIZE: int = 10
+    DATABASE_MAX_OVERFLOW: int = 20
+
+    # Storage
+    APP_OUTPUT_DIR: Path = Path(os.getenv("APP_OUTPUT_DIR", "data/outputs"))
+
+    # GitHub
+    GITHUB_TOKEN: str | None = None
+    GITHUB_API_BASE: str = "https://api.github.com"
+    GITHUB_CACHE_TTL: int = 300  # seconds
+
+    # MCP
+    MCP_SERVER_CMD: str = os.getenv("MCP_SERVER_CMD", "python -m app.mcp.server")
+
+    # Observability
+    LOG_LEVEL: str = "INFO"
+    OTEL_SERVICE_NAME: str = "mcp-agent-demo-api"
+    OTEL_EXPORTER_OTLP_ENDPOINT: str | None = None
+
+    @property
+    def output_dir(self) -> Path:
+        self.APP_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        return self.APP_OUTPUT_DIR
+
+
+settings = Settings()

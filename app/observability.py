@@ -16,6 +16,7 @@ from prometheus_client import Counter, Histogram, start_http_server
 REQUESTS = Counter("mcp_demo_requests_total", "Total REST requests", ["endpoint"])
 AGENT_RUNS = Counter("mcp_demo_agent_runs_total", "Total agent executions", ["intent"])
 TOOL_LATENCY = Histogram("mcp_demo_tool_latency_seconds", "Tool execution latency", ["operation"])
+AUDITS_TOTAL = Counter("mcp_demo_audits_total", "Total audits executed", ["status"])
 
 _started = False
 
@@ -36,7 +37,7 @@ def setup_observability(app):
     FastAPIInstrumentor.instrument_app(app)
     HTTPXClientInstrumentor().instrument()
 
-    # Prometheus exporter propio de la app.
+    # Prometheus exporter metrics endpoint on 9100
     threading.Thread(target=start_http_server, args=(9100,), daemon=True).start()
 
 

@@ -1,101 +1,151 @@
 from __future__ import annotations
 
 import os
-import re
 from typing import Any
 
-import httpx
 from mcp.server.fastmcp import FastMCP
 
-from app.converters import convert_text
+from app.config import settings
+from app.services.audit_service import AuditService
+from app.services.document_service import DocumentService
+from app.services.github_service import GitHubService
 
-mcp = FastMCP("mcp-agent-demo-server")
+mcp = FastMCP("repo-lens-mcp-server")
+github_service = GitHubService()
+audit_service = AuditService()
 
-# Usuario/organizacion de GitHub: 1-39 alfanumericos o guiones, sin guion en
-# los extremos. Repositorio: alfanumericos, '.', '_' y '-', hasta 100.
-_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
-_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
-
-
-def _check_owner(owner: str) -> str:
-    """Valida un owner/username ANTES de interpolarlo en la ruta de la API.
-
-    Las peticiones van autenticadas con GITHUB_TOKEN y httpx normaliza los
-    segmentos '..': con un username '../user' la URL /users/../user/repos
-    se convertia en /user/repos y devolvia los repositorios PRIVADOS del
-    dueno del token; con owner '..' y repo 'user', /repos/../user era su
-    perfil. Ambos valores llegan del prompt del agente (/chat) o del cuerpo
-    de /github/repo.
-    """
-    if not isinstance(owner, str) or not _OWNER_RE.match(owner):
-        raise ValueError(f"Usuario u organizacion de GitHub no valido: {owner!r}")
-    return owner
-
-
-def _check_repo(repo: str) -> str:
-    if not isinstance(repo, str) or not _REPO_RE.match(repo) or repo in {".", ".."}:
-        raise ValueError(f"Repositorio de GitHub no valido: {repo!r}")
-    return repo
+_check_owner = GitHubService.validate_owner
+_check_repo = GitHubService.validate_repo
 
 
 @mcp.tool()
 async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
-    """Devuelve metadatos públicos de un repositorio GitHub."""
-    owner, repo = _check_owner(owner), _check_repo(repo)
-    headers = {"Accept": "application/vnd.github+json"}
-    token = os.getenv("GITHUB_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.get(f"https://api.github.com/repos/{owner}/{repo}", headers=headers)
-        response.raise_for_status()
-        data = response.json()
-    return {
-        "full_name": data.get("full_name"),
-        "description": data.get("description"),
-        "language": data.get("language"),
-        "stars": data.get("stargazers_count"),
-        "forks": data.get("forks_count"),
-        "open_issues": data.get("open_issues_count"),
-        "license": (data.get("license") or {}).get("spdx_id"),
-        "url": data.get("html_url"),
-    }
+    """Devuelve metadatos completos y metricas publicas de un repositorio GitHub."""
+    owner = _check_owner(owner)
+    repo = _check_repo(repo)
+    overview = await github_service.get_repo_overview(owner, repo)
+    return overview.model_dump()
 
 
 @mcp.tool()
 async def github_user_repos(username: str, limit: int = 5) -> list[dict[str, Any]]:
-    """Lista repositorios públicos recientes/populares de un usuario u organización de GitHub."""
+    """Lista repositorios publicos de un usuario u organizacion de GitHub."""
     username = _check_owner(username)
-    limit = max(1, min(limit, 20))
-    headers = {"Accept": "application/vnd.github+json"}
-    token = os.getenv("GITHUB_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.get(
-            f"https://api.github.com/users/{username}/repos",
-            params={"sort": "updated", "per_page": limit},
-            headers=headers,
-        )
-        response.raise_for_status()
-        data = response.json()
-    return [
-        {
-            "name": item.get("name"),
-            "description": item.get("description"),
-            "language": item.get("language"),
-            "stars": item.get("stargazers_count"),
-            "updated_at": item.get("updated_at"),
-            "url": item.get("html_url"),
-        }
-        for item in data[:limit]
-    ]
+    repos = await github_service.get_user_repos(username, limit=limit)
+    return [r.model_dump() for r in repos]
 
 
 @mcp.tool()
-async def convert_document(text: str, target_format: str = "html", title: str = "Documento generado") -> dict[str, Any]:
-    """Convierte texto plano/Markdown a markdown, html, pdf, docx o txt y guarda el fichero generado."""
-    return convert_text(text=text, target_format=target_format, title=title, output_dir=os.getenv("APP_OUTPUT_DIR", "/data/outputs"))
+async def github_repo_activity(owner: str, repo: str) -> dict[str, Any]:
+    """Consulta la actividad reciente de commits, PRs y releases de un repositorio."""
+    owner = _check_owner(owner)
+    repo = _check_repo(repo)
+    activity = await github_service.get_repo_activity(owner, repo)
+    return activity.model_dump()
+
+
+@mcp.tool()
+async def github_tech_stack(owner: str, repo: str) -> list[dict[str, Any]]:
+    """Detecta tecnologias, gestores de paquetes, contenedores y CI/CD en el repositorio."""
+    owner = _check_owner(owner)
+    repo = _check_repo(repo)
+    stack = await github_service.get_tech_stack(owner, repo)
+    return [s.model_dump() for s in stack]
+
+
+@mcp.tool()
+async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
+    """Calcula el Health Score (0-100), calificacion y matriz de riesgos de un repositorio."""
+    owner = _check_owner(owner)
+    repo = _check_repo(repo)
+    overview = await github_service.get_repo_overview(owner, repo)
+    activity = await github_service.get_repo_activity(owner, repo)
+    tech_stack = await github_service.get_tech_stack(owner, repo)
+
+    score, grade, breakdown, risks = audit_service.calculate_health(overview, activity, tech_stack)
+    summary = audit_service.generate_executive_summary(
+        overview=overview,
+        activity=activity,
+        score=score,
+        grade=grade,
+        breakdown=breakdown,
+        risks=risks,
+        tech_stack=tech_stack,
+    )
+
+    return {
+        "full_name": overview.full_name,
+        "health_score": score,
+        "grade": grade,
+        "breakdown": breakdown.model_dump(),
+        "risks": [r.model_dump() for r in risks],
+        "tech_stack": [t.model_dump() for t in tech_stack],
+        "summary": summary,
+    }
+
+
+@mcp.tool()
+async def convert_document(
+    text: str,
+    target_format: str = "html",
+    title: str = "Documento generado por MCP",
+) -> dict[str, Any]:
+    """Convierte texto/Markdown a markdown, html, pdf, docx o txt y guarda el archivo resultante."""
+    out_dir = os.getenv("APP_OUTPUT_DIR") or settings.output_dir
+    doc_service = DocumentService(output_dir=out_dir)
+    result = doc_service.convert(text=text, target_format=target_format, title=title)
+    return {
+        "file_id": result["id"],
+        "filename": result["filename"],
+        "format": result["format"],
+        "path": result["path"],
+        "size_bytes": result["size_bytes"],
+    }
+
+
+@mcp.tool()
+async def generate_audit_report(
+    owner: str,
+    repo: str,
+    target_format: str = "pdf",
+) -> dict[str, Any]:
+    """Herramienta compuesta: audita un repositorio y genera directamente el informe ejecutivo descargable."""
+    audit_data = await repo_health_audit(owner, repo)
+    title = f"Informe de Auditoria - {owner}/{repo}"
+    out_dir = os.getenv("APP_OUTPUT_DIR") or settings.output_dir
+    doc_service = DocumentService(output_dir=out_dir)
+    doc_result = doc_service.convert(
+        text=audit_data["summary"],
+        target_format=target_format,
+        title=title,
+    )
+    return {
+        "owner": owner,
+        "repo": repo,
+        "health_score": audit_data["health_score"],
+        "grade": audit_data["grade"],
+        "document": doc_result,
+        "download_url": f"/files/{doc_result['filename']}",
+    }
+
+
+@mcp.resource("repo://{owner}/{repo}/overview")
+async def repo_overview_resource(owner: str, repo: str) -> str:
+    """Recurso MCP que expone el overview en formato Markdown estructurado."""
+    overview = await github_service.get_repo_overview(owner, repo)
+    return f"# {overview.full_name}\n\n{overview.description or 'Sin descripcion'}\n- Stars: {overview.stars}\n- Language: {overview.language}\n- License: {overview.license}"
+
+
+@mcp.prompt("audit_repository")
+def audit_repository_prompt(owner: str, repo: str, focus_area: str = "general") -> str:
+    """Prompt guiado para solicitar a un LLM una auditoria detallada del repositorio."""
+    return f"""Por favor, realiza una auditoria exhaustiva del repositorio '{owner}/{repo}'.
+Enfocate especialmente en: {focus_area}.
+Analiza:
+1. Arquitectura y calidad de codigo.
+2. Salud de dependencias y riesgos de seguridad.
+3. Ritmo de desarrollo y mantenimiento de issues.
+4. Genera conclusiones claras y un plan de mejora accionable."""
 
 
 if __name__ == "__main__":

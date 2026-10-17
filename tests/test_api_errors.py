@@ -1,4 +1,5 @@
 """Un fallo de la tool MCP es un 502 con su mensaje, no un 500 opaco."""
+
 from fastapi.testclient import TestClient
 
 from app import main

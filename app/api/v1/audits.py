@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.observability import timed_operation
+from app.db.database import get_db
+from app.db.repository import AuditRepository, DocumentRepository
+from app.domain.audit import AuditListItem
+from app.mcp.client import call_tool
+
+router = APIRouter(prefix="/audits", tags=["Audits"])
+
+
+class CreateAuditRequest(BaseModel):
+    owner: str = Field(..., min_length=1)
+    repo: str = Field(..., min_length=1)
+    generate_document: bool = Field(True, description="Si es True, genera informe PDF/DOCX descargable")
+    document_format: str = Field("pdf", pattern="^(markdown|md|html|pdf|docx|txt)$")
+
+
+@router.post("", response_model=dict[str, Any])
+async def create_audit(
+    payload: CreateAuditRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Ejecuta una auditoria completa del repositorio, calcula el Health Score y almacena en BD."""
+    with timed_operation("audit_create"):
+        audit_res = await call_tool("repo_health_audit", {"owner": payload.owner, "repo": payload.repo})
+
+    audit_repo = AuditRepository(db)
+    audit_record = await audit_repo.create(
+        owner=payload.owner,
+        repo=payload.repo,
+        full_name=audit_res.get("full_name", f"{payload.owner}/{payload.repo}"),
+        health_score=audit_res.get("health_score", 0.0),
+        grade=audit_res.get("grade", "N/A"),
+        risks=audit_res.get("risks", []),
+        breakdown=audit_res.get("breakdown", {}),
+        tech_stack=audit_res.get("tech_stack", []),
+        summary=audit_res.get("summary", ""),
+    )
+
+    download_url = None
+    if payload.generate_document:
+        title = f"Auditoria - {payload.owner}_{payload.repo}"
+        with timed_operation("audit_document_generate"):
+            doc_res = await call_tool(
+                "convert_document",
+                {
+                    "text": audit_res["summary"],
+                    "target_format": payload.document_format,
+                    "title": title,
+                },
+            )
+        doc_repo = DocumentRepository(db)
+        await doc_repo.create(
+            filename=doc_res["filename"],
+            title=title,
+            target_format=doc_res["format"],
+            file_path=doc_res["path"],
+            size_bytes=doc_res["size_bytes"],
+            metadata_info={"audit_id": audit_record.id},
+        )
+        download_url = f"/files/{doc_res['filename']}"
+
+    return {
+        "audit_id": audit_record.id,
+        "owner": payload.owner,
+        "repo": payload.repo,
+        "health_score": audit_res.get("health_score"),
+        "grade": audit_res.get("grade"),
+        "breakdown": audit_res.get("breakdown"),
+        "risks": audit_res.get("risks"),
+        "tech_stack": audit_res.get("tech_stack"),
+        "download_url": download_url,
+    }
+
+
+@router.get("", response_model=list[AuditListItem])
+async def list_audits(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lista las auditorias registradas en base de datos."""
+    repo = AuditRepository(db)
+    audits = await repo.list_recent(limit=limit, offset=offset)
+    return [
+        AuditListItem(
+            id=a.id,
+            owner=a.owner,
+            repo=a.repo,
+            full_name=a.full_name,
+            health_score=a.health_score,
+            grade=a.grade,
+            stars=a.stars,
+            open_issues=a.open_issues,
+            created_at=a.created_at,
+        )
+        for a in audits
+    ]
+
+
+@router.get("/{audit_id}")
+async def get_audit_detail(
+    audit_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Recupera el detalle completo de una auditoria por su ID."""
+    repo = AuditRepository(db)
+    audit = await repo.get_by_id(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Auditoria no encontrada")
+    return {
+        "id": audit.id,
+        "owner": audit.owner,
+        "repo": audit.repo,
+        "full_name": audit.full_name,
+        "health_score": audit.health_score,
+        "grade": audit.grade,
+        "breakdown": audit.breakdown,
+        "risks": audit.risks,
+        "tech_stack": audit.tech_stack,
+        "summary": audit.summary,
+        "created_at": audit.created_at,
+    }
