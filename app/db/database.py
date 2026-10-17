@@ -73,3 +73,27 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             await session.rollback()
             raise
 
+
+async def get_optional_db() -> AsyncGenerator[AsyncSession | None, None]:
+    """Dependency para inyectar una sesion de BD si esta disponible, o None en caso de fallo."""
+    if not _db_initialized:
+        try:
+            await ensure_db_initialized()
+        except Exception as exc:
+            logger.warning(f"Base de datos no disponible para operacion opcional (init): {exc}")
+            yield None
+            return
+
+    try:
+        async with async_session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+    except Exception as exc:
+        logger.warning(f"Base de datos no disponible para operacion opcional (session): {exc}")
+        yield None
+
+

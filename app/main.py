@@ -26,7 +26,7 @@ from app.core.observability import (
     setup_observability,
     timed_operation,
 )
-from app.db.database import get_db, init_db
+from app.db.database import get_optional_db, init_db
 from app.domain.document import ConvertRequest
 from app.mcp.client import call_tool, list_tools
 from app.services.agent_engine import AgentEngine
@@ -113,13 +113,21 @@ class ChatRequestLegacy(BaseModel):
 
 
 @app.post("/chat")
-async def legacy_chat(payload: ChatRequestLegacy, db: AsyncSession = Depends(get_db)):
+async def legacy_chat(payload: ChatRequestLegacy, db: AsyncSession | None = Depends(get_optional_db)):
     REQUESTS.labels("chat").inc()
     with timed_operation("agent_run"):
         engine = AgentEngine(db=db)
         result = await engine.run(payload.message, payload.options)
     AGENT_RUNS.labels(result.intent).inc()
-    return result.model_dump()
+
+    res = result.model_dump()
+    tool_result = res.get("data")
+    if result.intent == "github_user_repos" and isinstance(tool_result, dict) and "repos" in tool_result:
+        tool_result = tool_result["repos"]
+    res["tool_result"] = tool_result
+    if isinstance(tool_result, dict) and tool_result.get("filename"):
+        res["download_url"] = f"/files/{tool_result['filename']}"
+    return res
 
 
 @app.post("/convert")
@@ -144,21 +152,22 @@ async def legacy_github_repo(payload: GitHubRepoLegacyRequest):
 
 
 @app.get("/files/{filename}")
-async def legacy_download(filename: str, db: AsyncSession = Depends(get_db)):
+async def legacy_download(filename: str, db: AsyncSession | None = Depends(get_optional_db)):
     REQUESTS.labels("files").inc()
     safe_name = Path(filename).name
     path = OUTPUT_DIR / safe_name
     if not safe_name or not path.is_file():
         raise HTTPException(status_code=404, detail="Fichero no encontrado")
 
-    try:
-        from app.db.repository import DocumentRepository
+    if db is not None:
+        try:
+            from app.db.repository import DocumentRepository
 
-        repo = DocumentRepository(db)
-        doc = await repo.get_by_filename(safe_name)
-        if doc:
-            await repo.increment_download(doc)
-    except Exception as exc:
-        logging.getLogger(__name__).debug(f"No se pudo registrar descarga en BD para {safe_name}: {exc}")
+            repo = DocumentRepository(db)
+            doc = await repo.get_by_filename(safe_name)
+            if doc:
+                await repo.increment_download(doc)
+        except Exception as exc:
+            logging.getLogger(__name__).debug(f"No se pudo registrar descarga en BD para {safe_name}: {exc}")
 
     return FileResponse(path, filename=safe_name)

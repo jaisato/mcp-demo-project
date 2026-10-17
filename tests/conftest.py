@@ -1,7 +1,7 @@
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.db.database import Base, get_db
+from app.db.database import Base, get_db, get_optional_db
 from app.main import app
 
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
@@ -38,6 +38,7 @@ async def override_db():
                 raise
 
     app.dependency_overrides[get_db] = _test_get_db
+    app.dependency_overrides[get_optional_db] = _test_get_db
     yield
     app.dependency_overrides.clear()
     await engine.dispose()
