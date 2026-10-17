@@ -227,8 +227,12 @@ class GitHubService:
             )
             tree = [entry.get("path", "") for entry in tree_data.get("tree", []) if isinstance(entry, dict)]
         except GitHubResourceNotFoundException:
-            return items
-        except (GitHubRateLimitException, GitHubApiException):
+            # Propagate 404 so nonexistent repositories return not found rather than false empty list
+            raise
+        except GitHubApiException as exc:
+            # 409 Conflict: empty repository with no commits/branches
+            if exc.status_code == 409 or "empty" in str(exc).lower():
+                return items
             raise
 
         files_map = {

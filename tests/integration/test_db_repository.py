@@ -45,9 +45,13 @@ async def test_document_repository_crud(async_db):
     await repo.increment_download(doc)
     assert doc.download_count == 1
 
+    await repo.increment_download(doc)
+    assert doc.download_count == 2
+
     by_file = await repo.get_by_filename("report-123.pdf")
     assert by_file is not None
     assert by_file.id == doc.id
+    assert by_file.download_count == 2
 
     await repo.delete(doc)
     deleted = await repo.get_by_id(doc.id)

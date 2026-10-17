@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AuditModel, ChatMessageModel, ChatSessionModel, DocumentModel
@@ -62,7 +62,18 @@ class DocumentRepository:
         return list(result.scalars().all())
 
     async def increment_download(self, doc: DocumentModel) -> None:
-        doc.download_count += 1
+        stmt = (
+            update(DocumentModel)
+            .where(DocumentModel.id == doc.id)
+            .values(download_count=DocumentModel.download_count + 1)
+            .returning(DocumentModel.download_count)
+        )
+        result = await self.session.execute(stmt)
+        new_count = result.scalar_one_or_none()
+        if new_count is not None:
+            doc.download_count = new_count
+        else:
+            doc.download_count += 1
         await self.session.flush()
 
     async def delete(self, doc: DocumentModel) -> None:

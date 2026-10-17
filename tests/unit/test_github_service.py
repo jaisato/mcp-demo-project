@@ -281,3 +281,31 @@ async def test_get_repo_activity_handles_empty_repo_conflict():
     assert activity.open_pull_requests_count == 0
 
 
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_tech_stack_raises_not_found_on_missing_repo():
+    svc = GitHubService(base_url="https://api.github.com")
+
+    # Missing repo produces 404 on git trees
+    respx.get("https://api.github.com/repos/octocat/missing/git/trees/HEAD?recursive=1").mock(
+        return_value=httpx.Response(404, json={"message": "Not Found"})
+    )
+
+    with pytest.raises(GitHubResourceNotFoundException):
+        await svc.get_tech_stack("octocat", "missing")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_tech_stack_handles_empty_repo_conflict():
+    svc = GitHubService(base_url="https://api.github.com")
+
+    # Empty Git repo produces 409 Conflict ("Git Repository is empty")
+    respx.get("https://api.github.com/repos/octocat/empty/git/trees/HEAD?recursive=1").mock(
+        return_value=httpx.Response(409, json={"message": "Git Repository is empty"})
+    )
+
+    stack = await svc.get_tech_stack("octocat", "empty")
+    assert stack == []
+
+
