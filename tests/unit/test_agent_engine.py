@@ -21,3 +21,25 @@ async def test_agent_help_intent():
     res = await engine.run("hola, que puedes hacer?")
     assert res.intent == "help"
     assert "Auditar repositorios" in res.answer
+
+
+@pytest.mark.asyncio
+async def test_demo_agent_compat_unwraps_user_repos(monkeypatch):
+    from app.agent import DemoAgent
+
+    async def mock_call_tool(name, args):
+        if name == "github_user_repos":
+            return [
+                {"name": "repo-1", "stars": 5},
+                {"name": "repo-2", "stars": 10},
+            ]
+        raise ValueError(f"Unexpected tool: {name}")
+
+    monkeypatch.setattr("app.services.agent_engine.call_tool", mock_call_tool)
+    agent = DemoAgent()
+    res = await agent.run("muestra los repositorios de octocat")
+    assert res["intent"] == "github_user_repos"
+    assert isinstance(res["tool_result"], list)
+    assert len(res["tool_result"]) == 2
+    assert res["tool_result"][0]["name"] == "repo-1"
+
