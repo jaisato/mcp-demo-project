@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import httpx  # noqa: F401
 from mcp.server.fastmcp import FastMCP
 
 from app.config import settings
