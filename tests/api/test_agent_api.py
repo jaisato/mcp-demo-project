@@ -50,3 +50,8 @@ def test_agent_api_chat(monkeypatch, tmp_path):
     assert len(msgs) >= 2
     assert msgs[0]["role"] == "user"
     assert msgs[1]["role"] == "assistant"
+
+    from app.core.observability import AGENT_RUNS
+    sample_val = AGENT_RUNS.labels("audit_and_report")._value.get()
+    assert sample_val >= 1
+

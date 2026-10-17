@@ -27,13 +27,26 @@ async def convert_document_endpoint(
         result = await call_tool("convert_document", payload.model_dump())
 
     repo = DocumentRepository(db)
-    doc = await repo.create(
-        filename=result["filename"],
-        title=payload.title,
-        target_format=result["format"],
-        file_path=result["path"],
-        size_bytes=result["size_bytes"],
-    )
+    try:
+        doc = await repo.create(
+            filename=result["filename"],
+            title=payload.title,
+            target_format=result["format"],
+            file_path=result["path"],
+            size_bytes=result["size_bytes"],
+        )
+        await db.commit()
+    except Exception as exc:
+        file_path = Path(result.get("path", ""))
+        if file_path.is_file():
+            try:
+                file_path.unlink()
+            except Exception:
+                pass
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error al registrar documento en base de datos: {exc}",
+        ) from exc
 
     return {
         "document_id": doc.id,

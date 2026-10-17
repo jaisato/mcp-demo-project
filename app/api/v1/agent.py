@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.observability import timed_operation
+from app.core.observability import AGENT_RUNS, timed_operation
 from app.db.database import get_db
 from app.db.repository import ChatRepository
 from app.domain.agent import AgentChatRequest, AgentChatResponse
@@ -25,6 +25,7 @@ async def chat_with_agent(
             options=payload.options,
             session_id=payload.session_id,
         )
+    AGENT_RUNS.labels(response.intent).inc()
     return response
 
 

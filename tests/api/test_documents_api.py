@@ -86,3 +86,33 @@ def test_delete_document_fails_when_unlink_fails(tmp_path, monkeypatch):
     list_resp = client.get("/api/v1/documents")
     assert any(d["id"] == doc_id for d in list_resp.json())
 
+
+def test_convert_document_removes_file_when_db_fails(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.db.repository import DocumentRepository
+
+    test_file = tmp_path / "temp-to-delete.pdf"
+    test_file.write_bytes(b"%PDF-1.4 test content")
+
+    async def mock_call_tool(name, args):
+        return {
+            "id": "doc-cleanup",
+            "filename": "temp-to-delete.pdf",
+            "format": "pdf",
+            "path": str(test_file),
+            "size_bytes": len(b"%PDF-1.4 test content"),
+        }
+
+    monkeypatch.setattr("app.api.v1.documents.call_tool", mock_call_tool)
+    monkeypatch.setattr(DocumentRepository, "create", AsyncMock(side_effect=RuntimeError("DB write failure")))
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/documents/convert",
+        json={"text": "Fail test", "target_format": "pdf", "title": "Fail Test"},
+    )
+    assert resp.status_code == 500
+    assert not test_file.exists()
+
+
