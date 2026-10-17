@@ -84,8 +84,10 @@ async def get_optional_db() -> AsyncGenerator[AsyncSession | None, None]:
             yield None
             return
 
+    yielded = False
     try:
         async with async_session_factory() as session:
+            yielded = True
             try:
                 yield session
                 await session.commit()
@@ -93,7 +95,11 @@ async def get_optional_db() -> AsyncGenerator[AsyncSession | None, None]:
                 await session.rollback()
                 raise
     except Exception as exc:
-        logger.warning(f"Base de datos no disponible para operacion opcional (session): {exc}")
-        yield None
+        if not yielded:
+            logger.warning(f"Base de datos no disponible para operacion opcional (session): {exc}")
+            yield None
+        else:
+            raise
+
 
 

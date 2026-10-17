@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -79,4 +80,25 @@ def test_legacy_download_independent_of_db(tmp_path, monkeypatch):
         assert resp.content == b"%PDF-1.4 sample content"
     finally:
         app.dependency_overrides.pop(get_optional_db, None)
+
+
+@pytest.mark.asyncio
+async def test_get_optional_db_propagates_downstream_exception():
+    from app.db.database import get_optional_db
+
+    gen = get_optional_db()
+    session = await gen.__anext__()
+    assert session is not None
+    # Downstream raises an exception
+    with pytest.raises(RuntimeError, match="downstream error"):
+        await gen.athrow(RuntimeError("downstream error"))
+
+
+def test_legacy_download_returns_404_without_generator_error(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.main.OUTPUT_DIR", tmp_path)
+    client = TestClient(app)
+    resp = client.get("/files/definitely-missing-file.txt")
+    assert resp.status_code == 404
+    assert "Fichero no encontrado" in resp.json()["detail"]
+
 
