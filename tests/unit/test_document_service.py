@@ -60,3 +60,13 @@ def test_convert_text_compat(tmp_path):
     res = convert_text("Texto compat", "pdf", "Compat", output_dir=tmp_path)
     assert res["file_id"]
     assert res["format"] == "pdf"
+
+
+def test_collision_resistant_filenames(tmp_path):
+    svc = DocumentService(output_dir=tmp_path)
+    r1 = svc.convert("Contenido 1", "txt", "Mismo Titulo")
+    r2 = svc.convert("Contenido 2", "txt", "Mismo Titulo")
+    assert r1["filename"] != r2["filename"]
+    # Verify the hex UUID has 32 hex characters
+    uuid_part = r1["id"].split("-")[-1]
+    assert len(uuid_part) == 32

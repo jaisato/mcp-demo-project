@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.observability import timed_operation
+from app.core.observability import AUDITS_TOTAL, timed_operation
 from app.db.database import get_db
 from app.db.repository import AuditRepository, DocumentRepository
 from app.domain.audit import AuditListItem
@@ -36,9 +37,13 @@ async def create_audit(
     except ValueError as exc:
         raise GitHubValidationException(message=str(exc)) from exc
 
-    with timed_operation("audit_create"):
-        audit_res = await call_tool("repo_health_audit", {"owner": payload.owner, "repo": payload.repo})
-
+    try:
+        with timed_operation("audit_create"):
+            audit_res = await call_tool("repo_health_audit", {"owner": payload.owner, "repo": payload.repo})
+        AUDITS_TOTAL.labels(status="success").inc()
+    except Exception:
+        AUDITS_TOTAL.labels(status="failure").inc()
+        raise
 
     audit_repo = AuditRepository(db)
     audit_record = await audit_repo.create(
@@ -56,27 +61,43 @@ async def create_audit(
     )
 
     download_url = None
-    if payload.generate_document:
-        title = f"Auditoria - {payload.owner}_{payload.repo}"
-        with timed_operation("audit_document_generate"):
-            doc_res = await call_tool(
-                "convert_document",
-                {
-                    "text": audit_res["summary"],
-                    "target_format": payload.document_format,
-                    "title": title,
-                },
+    doc_res = None
+    try:
+        if payload.generate_document:
+            title = f"Auditoria - {payload.owner}_{payload.repo}"
+            with timed_operation("audit_document_generate"):
+                doc_res = await call_tool(
+                    "convert_document",
+                    {
+                        "text": audit_res["summary"],
+                        "target_format": payload.document_format,
+                        "title": title,
+                    },
+                )
+            doc_repo = DocumentRepository(db)
+            doc_record = await doc_repo.create(
+                filename=doc_res["filename"],
+                title=title,
+                target_format=doc_res["format"],
+                file_path=doc_res["path"],
+                size_bytes=doc_res["size_bytes"],
+                metadata_info={"audit_id": audit_record.id},
             )
-        doc_repo = DocumentRepository(db)
-        doc_record = await doc_repo.create(
-            filename=doc_res["filename"],
-            title=title,
-            target_format=doc_res["format"],
-            file_path=doc_res["path"],
-            size_bytes=doc_res["size_bytes"],
-            metadata_info={"audit_id": audit_record.id},
-        )
-        download_url = f"/api/v1/documents/{doc_record.id}/download"
+            download_url = f"/api/v1/documents/{doc_record.id}/download"
+        await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        if doc_res and isinstance(doc_res, dict) and "path" in doc_res:
+            file_path = Path(doc_res["path"])
+            if file_path.is_file():
+                try:
+                    file_path.unlink()
+                except Exception:
+                    pass
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error al persistir auditoria o documento en base de datos: {exc}",
+        ) from exc
 
     return {
         "audit_id": audit_record.id,

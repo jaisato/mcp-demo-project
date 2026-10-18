@@ -67,3 +67,63 @@ def test_audits_api_flow(monkeypatch, tmp_path):
     detail_resp = client.get(f"/api/v1/audits/{audit_id}")
     assert detail_resp.status_code == 200
     assert detail_resp.json()["full_name"] == "octocat/Hello-World"
+
+
+def test_create_audit_cleans_up_file_on_db_error(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from app.db.repository import DocumentRepository
+
+    report_file = tmp_path / "audit-fail-report.pdf"
+    report_file.write_bytes(b"%PDF-1.4 report data")
+
+    async def mock_call_tool(name, args):
+        if name == "repo_health_audit":
+            return {
+                "full_name": "octocat/Hello-World",
+                "stars": 120,
+                "open_issues": 3,
+                "health_score": 85.5,
+                "grade": "A",
+                "summary": "Resumen",
+            }
+        elif name == "convert_document":
+            return {
+                "id": "audit-doc-fail",
+                "filename": "audit-fail-report.pdf",
+                "format": "pdf",
+                "path": str(report_file),
+                "size_bytes": len(b"%PDF-1.4 report data"),
+            }
+        raise ValueError(f"Tool no esperada: {name}")
+
+    monkeypatch.setattr("app.api.v1.audits.call_tool", mock_call_tool)
+    monkeypatch.setattr(DocumentRepository, "create", AsyncMock(side_effect=RuntimeError("Doc DB failure")))
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/audits",
+        json={"owner": "octocat", "repo": "Hello-World", "generate_document": True},
+    )
+    assert resp.status_code == 500
+    assert not report_file.exists()
+
+
+def test_create_audit_records_failure_metric(monkeypatch):
+    from app.core.exceptions import McpToolError
+    from app.core.observability import AUDITS_TOTAL
+
+    async def mock_call_tool_failing(name, args):
+        raise McpToolError("GitHub API completely down")
+
+    monkeypatch.setattr("app.api.v1.audits.call_tool", mock_call_tool_failing)
+
+    val_before = AUDITS_TOTAL.labels(status="failure")._value.get()
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/audits",
+        json={"owner": "octocat", "repo": "Hello-World", "generate_document": False},
+    )
+    assert resp.status_code == 502
+    val_after = AUDITS_TOTAL.labels(status="failure")._value.get()
+    assert val_after == val_before + 1

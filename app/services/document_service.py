@@ -50,7 +50,7 @@ class DocumentService:
         if not text or not text.strip():
             raise DocumentProcessingException("El contenido del documento no puede estar vacio.")
 
-        file_id = f"{slugify(title)}-{uuid.uuid4().hex[:8]}"
+        file_id = f"{slugify(title)}-{uuid.uuid4().hex}"
 
         if fmt == "markdown":
             path = self._generate_markdown(text, title, file_id)
@@ -223,6 +223,7 @@ class DocumentService:
             elif tag == "h3":
                 story.append(Paragraph(f"<b>{html.escape(elem.get_text(strip=True))}</b>", body_style))
             elif tag in {"ul", "ol"}:
+
                 def _render_list(container, ordered: bool, depth: int = 0):
                     for idx, li in enumerate(container.find_all("li", recursive=False), 1):
                         prefix = f"{idx}. " if ordered else "• "

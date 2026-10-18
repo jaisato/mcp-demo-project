@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.observability import AUDITS_TOTAL
 from app.db.repository import AuditRepository, ChatRepository, DocumentRepository
 from app.domain.agent import AgentChatResponse, ToolExecutionTrace
 from app.mcp.client import call_tool
@@ -30,9 +31,7 @@ class AgentEngine:
         self.document_service = DocumentService()
 
     async def _handle_db_error(self, operation: str, exc: Exception) -> None:
-        logger.warning(
-            f"Fallo al acceder a la base de datos para {operation} ({exc}). Continuando sin persistencia."
-        )
+        logger.warning(f"Fallo al acceder a la base de datos para {operation} ({exc}). Continuando sin persistencia.")
         if self.db:
             try:
                 await self.db.rollback()
@@ -58,7 +57,10 @@ class AgentEngine:
         if self.chat_repo:
             try:
                 sess = await self.chat_repo.get_or_create_session(session_id=session_id)
-                active_session_id = sess.id
+                if sess and getattr(sess, "id", None) and isinstance(sess.id, str):
+                    active_session_id = sess.id
+                elif sess and getattr(sess, "id", None):
+                    active_session_id = str(sess.id)
                 await self.chat_repo.add_message(
                     session_id=active_session_id,
                     role="user",
@@ -66,6 +68,7 @@ class AgentEngine:
                 )
             except Exception as exc:
                 await self._handle_db_error("sesion de chat", exc)
+                active_session_id = session_id or "default-session"
 
         # 2. Deteccion de repositorio
         repo_match = REPO_RE.search(message) or OWNER_REPO_RE.search(message)
@@ -120,6 +123,8 @@ class AgentEngine:
 
                 ans = f"Documento convertido exitosamente a {tool_res['format'].upper()}: {tool_res['filename']}."
                 await self._record_assistant(active_session_id, ans, "convert_document", trace)
+                if self.db is None:
+                    download_url = f"/files/{tool_res['filename']}"
                 return AgentChatResponse(
                     session_id=active_session_id,
                     intent="convert_document",
@@ -242,6 +247,7 @@ class AgentEngine:
         # Multi-step composite execution
         try:
             audit_res = await call_tool("repo_health_audit", {"owner": owner, "repo": repo})
+            AUDITS_TOTAL.labels(status="success").inc()
             trace.append(
                 ToolExecutionTrace(
                     tool="repo_health_audit",
@@ -306,6 +312,10 @@ class AgentEngine:
                 f"- **Informe descargable:** [{doc_res.get('filename')}]({download_url})"
             )
             await self._record_assistant(active_session_id, ans, "audit_and_report", trace)
+            if self.db is None and download_url != f"/files/{doc_res['filename']}":
+                fallback_url = f"/files/{doc_res['filename']}"
+                ans = ans.replace(download_url, fallback_url)
+                download_url = fallback_url
 
             return AgentChatResponse(
                 session_id=active_session_id,
@@ -316,6 +326,7 @@ class AgentEngine:
                 data=audit_res,
             )
         except Exception as e:
+            AUDITS_TOTAL.labels(status="failure").inc()
             trace.append(
                 ToolExecutionTrace(
                     tool="audit_flow", arguments={"owner": owner, "repo": repo}, success=False, error=str(e)
@@ -334,13 +345,23 @@ class AgentEngine:
     ) -> None:
         if self.chat_repo:
             try:
-                await self.chat_repo.add_message(
-                    session_id=session_id,
-                    role="assistant",
-                    content=content,
-                    intent=intent,
-                    tool_trace=[t.model_dump() for t in trace],
-                )
+                if self.db:
+                    async with self.db.begin_nested():
+                        await self.chat_repo.add_message(
+                            session_id=session_id,
+                            role="assistant",
+                            content=content,
+                            intent=intent,
+                            tool_trace=[t.model_dump() for t in trace],
+                        )
+                else:
+                    await self.chat_repo.add_message(
+                        session_id=session_id,
+                        role="assistant",
+                        content=content,
+                        intent=intent,
+                        tool_trace=[t.model_dump() for t in trace],
+                    )
             except Exception as exc:
                 await self._handle_db_error("mensaje de asistente", exc)
 
