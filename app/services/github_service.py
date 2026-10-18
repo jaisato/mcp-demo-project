@@ -87,13 +87,14 @@ class GitHubService:
                 raise GitHubResourceNotFoundException(f"Recurso no encontrado en GitHub: {endpoint}")
 
             if response.status_code in {403, 429}:
-                msg = response.json().get("message", "Rate limit") if response.content else "Rate limit"
-                if "rate limit" in msg.lower():
+                msg = self._error_message(response, "Acceso denegado")
+                if (response.status_code == 429 or response.headers.get("x-ratelimit-remaining") == "0"
+                        or "rate limit" in msg.lower()):
                     raise GitHubRateLimitException("GitHub rate limit superado. Configura GITHUB_TOKEN en .env")
                 raise GitHubApiException(f"Acceso denegado por GitHub: {msg}", status_code=response.status_code)
 
             if response.status_code == 409:
-                msg = response.json().get("message", "Git Repository is empty") if response.content else "Git Repository is empty"
+                msg = self._error_message(response, "Conflicto en repositorio")
                 raise GitHubApiException(f"Conflicto en repositorio GitHub: {msg}", status_code=409)
 
             if response.is_error:
@@ -102,11 +103,23 @@ class GitHubService:
                     status_code=response.status_code,
                 )
 
-            data = response.json()
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise GitHubApiException("GitHub devolvio una respuesta JSON no valida") from exc
             new_etag = response.headers.get("ETag")
             resp_headers = dict(response.headers)
             self._cache[cache_key] = (now, data, new_etag, resp_headers)
             return (data, resp_headers) if return_headers else data
+
+    @staticmethod
+    def _error_message(response: httpx.Response, fallback: str) -> str:
+        try:
+            data = response.json()
+        except ValueError:
+            return fallback
+        message = data.get("message") if isinstance(data, dict) else None
+        return message if isinstance(message, str) and message else fallback
 
     async def get_repo_overview(self, owner: str, repo: str) -> RepoOverview:
         owner, repo = self.validate_owner(owner), self.validate_repo(repo)
