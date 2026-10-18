@@ -86,7 +86,10 @@ async def create_audit(
             download_url = f"/api/v1/documents/{doc_record.id}/download"
         await db.commit()
     except Exception as exc:
-        await db.rollback()
+        try:
+            await db.rollback()
+        except Exception:
+            pass
         if doc_res and isinstance(doc_res, dict) and "path" in doc_res:
             file_path = Path(doc_res["path"])
             if file_path.is_file():
