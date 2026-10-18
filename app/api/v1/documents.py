@@ -144,7 +144,11 @@ async def delete_document(
         await repo.delete(doc)
         await db.commit()
     except Exception as exc:
-        await db.rollback()
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
         if staged_path and staged_path.is_file():
             try:
                 staged_path.rename(path)
@@ -158,7 +162,10 @@ async def delete_document(
     if staged_path and staged_path.is_file():
         try:
             staged_path.unlink()
-        except OSError:
-            pass
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"El registro de base de datos fue eliminado pero fallo la eliminacion del archivo fisico ({staged_path.name}): {exc}",
+            ) from exc
 
     return {"status": "deleted", "document_id": document_id}

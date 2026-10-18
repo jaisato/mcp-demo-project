@@ -248,36 +248,50 @@ class AgentEngine:
         try:
             audit_res = await call_tool("repo_health_audit", {"owner": owner, "repo": repo})
             AUDITS_TOTAL.labels(status="success").inc()
+        except Exception as exc:
+            AUDITS_TOTAL.labels(status="failure").inc()
             trace.append(
                 ToolExecutionTrace(
                     tool="repo_health_audit",
                     arguments={"owner": owner, "repo": repo},
-                    success=True,
-                    result_summary=f"Score {audit_res.get('health_score')}/100, Grado {audit_res.get('grade')}",
+                    success=False,
+                    error=str(exc),
                 )
             )
+            ans = f"Error durante la auditoria de {owner}/{repo}: {exc}"
+            await self._record_assistant(active_session_id, ans, "error", trace)
+            return AgentChatResponse(session_id=active_session_id, intent="error", answer=ans, tool_trace=trace)
 
-            # Persist audit record in DB
-            if self.audit_repo:
-                try:
-                    await self.audit_repo.create(
-                        owner=owner,
-                        repo=repo,
-                        full_name=audit_res.get("full_name", f"{owner}/{repo}"),
-                        health_score=audit_res.get("health_score", 0.0),
-                        grade=audit_res.get("grade", "N/A"),
-                        stars=audit_res.get("stars", 0),
-                        open_issues=audit_res.get("open_issues", 0),
-                        risks=audit_res.get("risks", []),
-                        breakdown=audit_res.get("breakdown", {}),
-                        tech_stack=audit_res.get("tech_stack", []),
-                        summary=audit_res.get("summary", ""),
-                    )
-                except Exception as exc:
-                    await self._handle_db_error("persistencia de auditoria", exc)
+        trace.append(
+            ToolExecutionTrace(
+                tool="repo_health_audit",
+                arguments={"owner": owner, "repo": repo},
+                success=True,
+                result_summary=f"Score {audit_res.get('health_score')}/100, Grado {audit_res.get('grade')}",
+            )
+        )
 
-            # Convert summary to document
-            title = f"Informe de Auditoria - {owner}/{repo}"
+        # Persist audit record in DB
+        if self.audit_repo:
+            try:
+                await self.audit_repo.create(
+                    owner=owner,
+                    repo=repo,
+                    full_name=audit_res.get("full_name", f"{owner}/{repo}"),
+                    health_score=audit_res.get("health_score", 0.0),
+                    grade=audit_res.get("grade", "N/A"),
+                    stars=audit_res.get("stars", 0),
+                    open_issues=audit_res.get("open_issues", 0),
+                    risks=audit_res.get("risks", []),
+                    breakdown=audit_res.get("breakdown", {}),
+                    tech_stack=audit_res.get("tech_stack", []),
+                    summary=audit_res.get("summary", ""),
+                )
+            except Exception as exc:
+                await self._handle_db_error("persistencia de auditoria", exc)
+
+        title = f"Informe de Auditoria - {owner}/{repo}"
+        try:
             doc_res = await call_tool(
                 "convert_document",
                 {"text": audit_res["summary"], "target_format": target_format, "title": title},
@@ -326,15 +340,23 @@ class AgentEngine:
                 data=audit_res,
             )
         except Exception as e:
-            AUDITS_TOTAL.labels(status="failure").inc()
             trace.append(
                 ToolExecutionTrace(
-                    tool="audit_flow", arguments={"owner": owner, "repo": repo}, success=False, error=str(e)
+                    tool="convert_document",
+                    arguments={"target_format": target_format, "title": title},
+                    success=False,
+                    error=str(e),
                 )
             )
-            ans = f"Error durante la auditoria de {owner}/{repo}: {e}"
+            ans = f"Auditoria completada pero ocurrio un error al generar el informe: {e}"
             await self._record_assistant(active_session_id, ans, "error", trace)
-            return AgentChatResponse(session_id=active_session_id, intent="error", answer=ans, tool_trace=trace)
+            return AgentChatResponse(
+                session_id=active_session_id,
+                intent="error",
+                answer=ans,
+                tool_trace=trace,
+                data=audit_res,
+            )
 
     async def _record_assistant(
         self,
