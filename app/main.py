@@ -54,10 +54,13 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# La API no usa cookies ni credenciales de navegador: con origen comodin y
+# allow_credentials=True, Starlette refleja el Origin de la peticion y cualquier
+# web podria leer respuestas autenticadas por cookie. Se desactivan.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
