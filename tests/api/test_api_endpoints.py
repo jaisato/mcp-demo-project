@@ -14,6 +14,20 @@ def test_health_endpoint():
     assert "RepoLens" in data["app"]
 
 
+def test_cors_no_refleja_origen_con_credenciales():
+    client = TestClient(app)
+    resp = client.get("/health", headers={"Origin": "https://evil.example", "Cookie": "s=1"})
+    assert resp.headers.get("access-control-allow-origin") == "*"
+    assert "access-control-allow-credentials" not in resp.headers
+
+
+def test_mcp_server_legacy_es_el_mismo_modulo():
+    from app import mcp_server
+    from app.mcp import server
+
+    assert mcp_server is server
+
+
 def test_error_tool_is_502(monkeypatch):
     async def mock_fail(name, args):
         raise McpToolError("Fallo simulado en tool MCP")
