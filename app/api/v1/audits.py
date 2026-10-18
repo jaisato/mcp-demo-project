@@ -62,9 +62,10 @@ async def create_audit(
 
     download_url = None
     doc_res = None
-    try:
-        if payload.generate_document:
-            title = f"Auditoria - {payload.owner}_{payload.repo}"
+    title: str | None = None
+    if payload.generate_document:
+        title = f"Auditoria - {payload.owner}_{payload.repo}"
+        try:
             with timed_operation("audit_document_generate"):
                 doc_res = await call_tool(
                     "convert_document",
@@ -74,10 +75,19 @@ async def create_audit(
                         "title": title,
                     },
                 )
+        except Exception:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            raise
+
+    try:
+        if payload.generate_document and doc_res:
             doc_repo = DocumentRepository(db)
             doc_record = await doc_repo.create(
                 filename=doc_res["filename"],
-                title=title,
+                title=title or f"Auditoria - {payload.owner}_{payload.repo}",
                 target_format=doc_res["format"],
                 file_path=doc_res["path"],
                 size_bytes=doc_res["size_bytes"],

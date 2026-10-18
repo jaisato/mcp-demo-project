@@ -252,3 +252,52 @@ def test_delete_document_surfaces_unlink_failure(tmp_path, monkeypatch):
     assert del_resp.status_code == 500
     assert "fallo la eliminacion del archivo fisico" in del_resp.json()["detail"]
 
+
+def test_delete_document_surfaces_restore_failure(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.db.repository import DocumentRepository
+
+    test_file = tmp_path / "restore-fail-file.html"
+    test_file.write_text("<h1>Restore Fail</h1>", encoding="utf-8")
+
+    async def mock_call_tool(name, args):
+        return {
+            "id": "doc-restore-fail",
+            "filename": "restore-fail-file.html",
+            "format": "html",
+            "path": str(test_file),
+            "size_bytes": test_file.stat().st_size,
+        }
+
+    monkeypatch.setattr("app.api.v1.documents.call_tool", mock_call_tool)
+    monkeypatch.setattr("app.config.settings.APP_OUTPUT_DIR", tmp_path)
+
+    client = TestClient(app)
+    conv_resp = client.post(
+        "/api/v1/documents/convert",
+        json={"text": "# Restore Fail", "target_format": "html", "title": "Restore Fail"},
+    )
+    assert conv_resp.status_code == 200
+    doc_id = conv_resp.json()["document_id"]
+
+    # Mock repo.delete to fail
+    monkeypatch.setattr(DocumentRepository, "delete", AsyncMock(side_effect=RuntimeError("DB delete failed")))
+
+    orig_rename = Path.rename
+
+    def failing_rename_back(self, target, *args, **kwargs):
+        if ".deleting" in self.name:
+            raise OSError("Original destination is locked or collision occurs")
+        return orig_rename(self, target, *args, **kwargs)
+
+    monkeypatch.setattr("pathlib.Path.rename", failing_rename_back)
+
+    del_resp = client.delete(f"/api/v1/documents/{doc_id}")
+    assert del_resp.status_code == 500
+    detail = del_resp.json()["detail"]
+    assert "Error al eliminar documento en base de datos" in detail
+    assert "fallo la restauracion del archivo" in detail
+    assert ".deleting" in detail
+
+

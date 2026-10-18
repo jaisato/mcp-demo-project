@@ -183,3 +183,33 @@ def test_create_audit_cleans_up_file_when_db_rollback_itself_fails(monkeypatch, 
     # Crucial assertion: the file was unlinked despite rollback raising
     assert not report_file.exists()
 
+
+def test_create_audit_preserves_convert_document_mcp_error(monkeypatch):
+    from app.core.exceptions import McpToolError
+
+    async def mock_call_tool(name, args):
+        if name == "repo_health_audit":
+            return {
+                "full_name": "octocat/Hello-World",
+                "stars": 120,
+                "open_issues": 3,
+                "health_score": 85.5,
+                "grade": "A",
+                "summary": "Resumen",
+            }
+        elif name == "convert_document":
+            raise McpToolError("MCP converter service unavailable")
+        raise ValueError(f"Tool no esperada: {name}")
+
+    monkeypatch.setattr("app.api.v1.audits.call_tool", mock_call_tool)
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/audits",
+        json={"owner": "octocat", "repo": "Hello-World", "generate_document": True},
+    )
+    # Typed MCP error should surface as 502 via exception handler, not 500 database error
+    assert resp.status_code == 502
+    assert "MCP converter service unavailable" in resp.json()["detail"]
+
+

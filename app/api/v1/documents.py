@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from app.db.repository import DocumentRepository
 from app.domain.document import ConvertRequest, DocumentListItem
 from app.mcp.client import call_tool
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["Documents"])
 
 
@@ -38,6 +40,10 @@ async def convert_document_endpoint(
         )
         await db.commit()
     except Exception as exc:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
         file_path = Path(result.get("path", ""))
         if file_path.is_file():
             try:
@@ -152,8 +158,20 @@ async def delete_document(
         if staged_path and staged_path.is_file():
             try:
                 staged_path.rename(path)
-            except Exception:
-                pass
+            except Exception as restore_exc:
+                logger.error(
+                    "Fallo al restaurar archivo preparado tras fallo en BD: staged=%s original=%s err=%s",
+                    staged_path,
+                    path,
+                    restore_exc,
+                )
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        f"Error al eliminar documento en base de datos ({exc}). "
+                        f"Ademas, fallo la restauracion del archivo desde '{staged_path.name}': {restore_exc}"
+                    ),
+                ) from restore_exc
         raise HTTPException(
             status_code=500,
             detail=f"Error al eliminar documento en base de datos: {exc}",
