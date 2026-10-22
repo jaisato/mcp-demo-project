@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ from app.db.repository import DocumentRepository
 from app.domain.document import ConvertRequest, DocumentListItem
 from app.mcp.client import call_tool
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/documents", tags=["Documents"])
 
 
@@ -37,6 +40,10 @@ async def convert_document_endpoint(
         )
         await db.commit()
     except Exception as exc:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
         file_path = Path(result.get("path", ""))
         if file_path.is_file():
             try:
@@ -128,15 +135,55 @@ async def delete_document(
         raise HTTPException(status_code=404, detail="Documento no encontrado")
 
     path = Path(doc.file_path)
+    staged_path: Path | None = None
     if path.is_file():
+        staged_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.deleting")
         try:
-            path.unlink()
+            path.rename(staged_path)
         except OSError as exc:
             raise HTTPException(
                 status_code=500,
-                detail=f"No se pudo eliminar el archivo físico del almacenamiento: {exc}",
+                detail=f"No se pudo preparar la eliminacion del archivo fisico del almacenamiento: {exc}",
             ) from exc
 
-    await repo.delete(doc)
-    return {"status": "deleted", "document_id": document_id}
+    try:
+        await repo.delete(doc)
+        await db.commit()
+    except Exception as exc:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 
+        if staged_path and staged_path.is_file():
+            try:
+                staged_path.rename(path)
+            except Exception as restore_exc:
+                logger.error(
+                    "Fallo al restaurar archivo preparado tras fallo en BD: staged=%s original=%s err=%s",
+                    staged_path,
+                    path,
+                    restore_exc,
+                )
+                raise HTTPException(
+                    status_code=500,
+                    detail=(
+                        f"Error al eliminar documento en base de datos ({exc}). "
+                        f"Ademas, fallo la restauracion del archivo desde '{staged_path.name}': {restore_exc}"
+                    ),
+                ) from restore_exc
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error al eliminar documento en base de datos: {exc}",
+        ) from exc
+
+    if staged_path and staged_path.is_file():
+        try:
+            staged_path.unlink()
+        except OSError as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"El registro de base de datos fue eliminado pero fallo la eliminacion del archivo fisico ({staged_path.name}): {exc}",
+            ) from exc
+
+    return {"status": "deleted", "document_id": document_id}

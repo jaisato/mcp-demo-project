@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.observability import AUDITS_TOTAL
 from app.db.repository import AuditRepository, ChatRepository, DocumentRepository
 from app.domain.agent import AgentChatResponse, ToolExecutionTrace
 from app.mcp.client import call_tool
@@ -30,9 +31,7 @@ class AgentEngine:
         self.document_service = DocumentService()
 
     async def _handle_db_error(self, operation: str, exc: Exception) -> None:
-        logger.warning(
-            f"Fallo al acceder a la base de datos para {operation} ({exc}). Continuando sin persistencia."
-        )
+        logger.warning(f"Fallo al acceder a la base de datos para {operation} ({exc}). Continuando sin persistencia.")
         if self.db:
             try:
                 await self.db.rollback()
@@ -58,7 +57,10 @@ class AgentEngine:
         if self.chat_repo:
             try:
                 sess = await self.chat_repo.get_or_create_session(session_id=session_id)
-                active_session_id = sess.id
+                if sess and getattr(sess, "id", None) and isinstance(sess.id, str):
+                    active_session_id = sess.id
+                elif sess and getattr(sess, "id", None):
+                    active_session_id = str(sess.id)
                 await self.chat_repo.add_message(
                     session_id=active_session_id,
                     role="user",
@@ -66,6 +68,7 @@ class AgentEngine:
                 )
             except Exception as exc:
                 await self._handle_db_error("sesion de chat", exc)
+                active_session_id = session_id or "default-session"
 
         # 2. Deteccion de repositorio
         repo_match = REPO_RE.search(message) or OWNER_REPO_RE.search(message)
@@ -120,6 +123,8 @@ class AgentEngine:
 
                 ans = f"Documento convertido exitosamente a {tool_res['format'].upper()}: {tool_res['filename']}."
                 await self._record_assistant(active_session_id, ans, "convert_document", trace)
+                if self.db is None:
+                    download_url = f"/files/{tool_res['filename']}"
                 return AgentChatResponse(
                     session_id=active_session_id,
                     intent="convert_document",
@@ -242,36 +247,51 @@ class AgentEngine:
         # Multi-step composite execution
         try:
             audit_res = await call_tool("repo_health_audit", {"owner": owner, "repo": repo})
+            AUDITS_TOTAL.labels(status="success").inc()
+        except Exception as exc:
+            AUDITS_TOTAL.labels(status="failure").inc()
             trace.append(
                 ToolExecutionTrace(
                     tool="repo_health_audit",
                     arguments={"owner": owner, "repo": repo},
-                    success=True,
-                    result_summary=f"Score {audit_res.get('health_score')}/100, Grado {audit_res.get('grade')}",
+                    success=False,
+                    error=str(exc),
                 )
             )
+            ans = f"Error durante la auditoria de {owner}/{repo}: {exc}"
+            await self._record_assistant(active_session_id, ans, "error", trace)
+            return AgentChatResponse(session_id=active_session_id, intent="error", answer=ans, tool_trace=trace)
 
-            # Persist audit record in DB
-            if self.audit_repo:
-                try:
-                    await self.audit_repo.create(
-                        owner=owner,
-                        repo=repo,
-                        full_name=audit_res.get("full_name", f"{owner}/{repo}"),
-                        health_score=audit_res.get("health_score", 0.0),
-                        grade=audit_res.get("grade", "N/A"),
-                        stars=audit_res.get("stars", 0),
-                        open_issues=audit_res.get("open_issues", 0),
-                        risks=audit_res.get("risks", []),
-                        breakdown=audit_res.get("breakdown", {}),
-                        tech_stack=audit_res.get("tech_stack", []),
-                        summary=audit_res.get("summary", ""),
-                    )
-                except Exception as exc:
-                    await self._handle_db_error("persistencia de auditoria", exc)
+        trace.append(
+            ToolExecutionTrace(
+                tool="repo_health_audit",
+                arguments={"owner": owner, "repo": repo},
+                success=True,
+                result_summary=f"Score {audit_res.get('health_score')}/100, Grado {audit_res.get('grade')}",
+            )
+        )
 
-            # Convert summary to document
-            title = f"Informe de Auditoria - {owner}/{repo}"
+        # Persist audit record in DB
+        if self.audit_repo:
+            try:
+                await self.audit_repo.create(
+                    owner=owner,
+                    repo=repo,
+                    full_name=audit_res.get("full_name", f"{owner}/{repo}"),
+                    health_score=audit_res.get("health_score", 0.0),
+                    grade=audit_res.get("grade", "N/A"),
+                    stars=audit_res.get("stars", 0),
+                    open_issues=audit_res.get("open_issues", 0),
+                    risks=audit_res.get("risks", []),
+                    breakdown=audit_res.get("breakdown", {}),
+                    tech_stack=audit_res.get("tech_stack", []),
+                    summary=audit_res.get("summary", ""),
+                )
+            except Exception as exc:
+                await self._handle_db_error("persistencia de auditoria", exc)
+
+        title = f"Informe de Auditoria - {owner}/{repo}"
+        try:
             doc_res = await call_tool(
                 "convert_document",
                 {"text": audit_res["summary"], "target_format": target_format, "title": title},
@@ -306,6 +326,10 @@ class AgentEngine:
                 f"- **Informe descargable:** [{doc_res.get('filename')}]({download_url})"
             )
             await self._record_assistant(active_session_id, ans, "audit_and_report", trace)
+            if self.db is None and download_url != f"/files/{doc_res['filename']}":
+                fallback_url = f"/files/{doc_res['filename']}"
+                ans = ans.replace(download_url, fallback_url)
+                download_url = fallback_url
 
             return AgentChatResponse(
                 session_id=active_session_id,
@@ -318,12 +342,21 @@ class AgentEngine:
         except Exception as e:
             trace.append(
                 ToolExecutionTrace(
-                    tool="audit_flow", arguments={"owner": owner, "repo": repo}, success=False, error=str(e)
+                    tool="convert_document",
+                    arguments={"target_format": target_format, "title": title},
+                    success=False,
+                    error=str(e),
                 )
             )
-            ans = f"Error durante la auditoria de {owner}/{repo}: {e}"
+            ans = f"Auditoria completada pero ocurrio un error al generar el informe: {e}"
             await self._record_assistant(active_session_id, ans, "error", trace)
-            return AgentChatResponse(session_id=active_session_id, intent="error", answer=ans, tool_trace=trace)
+            return AgentChatResponse(
+                session_id=active_session_id,
+                intent="error",
+                answer=ans,
+                tool_trace=trace,
+                data=audit_res,
+            )
 
     async def _record_assistant(
         self,
@@ -334,13 +367,23 @@ class AgentEngine:
     ) -> None:
         if self.chat_repo:
             try:
-                await self.chat_repo.add_message(
-                    session_id=session_id,
-                    role="assistant",
-                    content=content,
-                    intent=intent,
-                    tool_trace=[t.model_dump() for t in trace],
-                )
+                if self.db:
+                    async with self.db.begin_nested():
+                        await self.chat_repo.add_message(
+                            session_id=session_id,
+                            role="assistant",
+                            content=content,
+                            intent=intent,
+                            tool_trace=[t.model_dump() for t in trace],
+                        )
+                else:
+                    await self.chat_repo.add_message(
+                        session_id=session_id,
+                        role="assistant",
+                        content=content,
+                        intent=intent,
+                        tool_trace=[t.model_dump() for t in trace],
+                    )
             except Exception as exc:
                 await self._handle_db_error("mensaje de asistente", exc)
 
