@@ -18,7 +18,11 @@ COPY app ./app
 COPY scripts ./scripts
 COPY tests ./tests
 COPY pyproject.toml .
-RUN mkdir -p /data/outputs
+RUN groupadd --system appuser \
+    && useradd --system --gid appuser --create-home appuser \
+    && mkdir -p /data/outputs \
+    && chown -R appuser:appuser /app /data
 
+USER appuser
 EXPOSE 8000 9100
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

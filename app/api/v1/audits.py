@@ -11,8 +11,8 @@ from app.core.observability import AUDITS_TOTAL, timed_operation
 from app.db.database import get_db
 from app.db.repository import AuditRepository, DocumentRepository
 from app.domain.audit import AuditListItem, RepoComparisonResult
-from app.services.audit_service import AuditService
 from app.mcp.client import call_tool
+from app.services.audit_service import AuditService
 
 router = APIRouter(prefix="/audits", tags=["Audits"])
 

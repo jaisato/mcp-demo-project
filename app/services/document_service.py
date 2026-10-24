@@ -21,6 +21,27 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_FORMATS = {"markdown", "md", "html", "pdf", "docx", "txt"}
 
+_DANGEROUS_TAG_RE = re.compile(
+    r"<\s*(script|iframe|object|embed|style|link|meta)\b[^>]*>.*?<\s*/\s*\1\s*>|"
+    r"<\s*(script|iframe|object|embed|style|link|meta)\b[^>]*/?\s*>",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_EVENT_HANDLER_RE = re.compile(
+    r"""\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""",
+    flags=re.IGNORECASE,
+)
+_DANGEROUS_URI_RE = re.compile(
+    r"""((?:href|src)\s*=\s*["']?)\s*(?:javascript|vbscript|data\s*:\s*text/html)\s*:""",
+    flags=re.IGNORECASE,
+)
+
+
+def sanitize_html_fragment(raw_html: str) -> str:
+    cleaned = _DANGEROUS_TAG_RE.sub("", raw_html)
+    cleaned = _EVENT_HANDLER_RE.sub("", cleaned)
+    cleaned = _DANGEROUS_URI_RE.sub(r"\1#", cleaned)
+    return cleaned
+
 
 def slugify(value: str) -> str:
     value = re.sub(r"[^a-zA-Z0-9_-]+", "-", value.strip().lower()).strip("-")
@@ -81,7 +102,7 @@ class DocumentService:
 
     def _generate_html(self, text: str, title: str, file_id: str) -> Path:
         path = self.output_dir / f"{file_id}.html"
-        body_html = md.markdown(text.strip(), extensions=["extra", "sane_lists", "tables"])
+        body_html = sanitize_html_fragment(md.markdown(text.strip(), extensions=["extra", "sane_lists", "tables"]))
         html_content = f"""<!doctype html>
 <html lang="es">
 <head>

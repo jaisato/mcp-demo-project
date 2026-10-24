@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 import json
 import re
 import tomllib
+from datetime import datetime, timezone
+
 from app.domain.audit import (
     DependencyAuditResult,
     DependencyItem,

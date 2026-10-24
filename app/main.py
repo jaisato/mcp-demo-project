@@ -28,7 +28,7 @@ from app.core.observability import (
 )
 from app.db.database import get_optional_db, init_db
 from app.domain.document import ConvertRequest
-from app.mcp.client import call_tool, list_tools
+from app.mcp.client import call_tool, close_mcp_session, list_tools
 from app.services.agent_engine import AgentEngine
 
 OUTPUT_DIR = Path(settings.output_dir)
@@ -45,6 +45,7 @@ async def lifespan(app: FastAPI):
             f"No se pudo conectar a la base de datos en inicio ({exc}). Se reintentara en la primera peticion."
         )
     yield
+    await close_mcp_session()
 
 
 app = FastAPI(
