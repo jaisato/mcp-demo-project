@@ -1,3 +1,4 @@
+import asyncio
 import functools
 import json
 import os
@@ -172,6 +173,60 @@ async def generate_audit_report(
         "document": doc_result,
         "download_url": f"/files/{doc_result['filename']}",
     }
+
+
+def _parse_repo_identifier(spec: str) -> tuple[str, str]:
+    if "/" not in spec:
+        raise ValueError(f"Identificador de repositorio invalido (se espera 'owner/repo'): {spec!r}")
+    parts = spec.strip().split("/", 1)
+    owner = _check_owner(parts[0])
+    repo = _check_repo(parts[1])
+    return owner, repo
+
+
+@mcp.tool()
+@handle_mcp_errors
+async def github_dependency_audit(owner: str, repo: str) -> dict[str, Any]:
+    """Audita los archivos de dependencias de un repositorio (requirements.txt, package.json, etc.) y detecta riesgos de supply chain y pinning."""
+    _check_owner(owner)
+    _check_repo(repo)
+    manifests = await github_service.get_dependency_manifests(owner, repo)
+    result = audit_service.audit_dependencies(owner, repo, manifests)
+    return result.model_dump()
+
+
+@mcp.tool()
+@handle_mcp_errors
+async def compare_repositories(repo_a: str, repo_b: str) -> dict[str, Any]:
+    """Compara exhaustivamente dos repositorios de GitHub (formato 'owner/repo') en salud, actividad, comunidad y stack tecnologico."""
+    owner_a, name_a = _parse_repo_identifier(repo_a)
+    owner_b, name_b = _parse_repo_identifier(repo_b)
+
+    async def fetch_repo_data(owner: str, name: str):
+        ov = await github_service.get_repo_overview(owner, name)
+        act = await github_service.get_repo_activity(owner, name)
+        st = await github_service.get_tech_stack(owner, name)
+        score, grade, breakdown, risks = audit_service.calculate_health(ov, act, st)
+        return ov, act, st, score, grade
+
+    (ov_a, act_a, st_a, sc_a, gr_a), (ov_b, act_b, st_b, sc_b, gr_b) = await asyncio.gather(
+        fetch_repo_data(owner_a, name_a),
+        fetch_repo_data(owner_b, name_b),
+    )
+
+    comparison = audit_service.compare_repositories(
+        overview_a=ov_a,
+        overview_b=ov_b,
+        activity_a=act_a,
+        activity_b=act_b,
+        score_a=sc_a,
+        grade_a=gr_a,
+        score_b=sc_b,
+        grade_b=gr_b,
+        tech_stack_a=st_a,
+        tech_stack_b=st_b,
+    )
+    return comparison.model_dump()
 
 
 @mcp.resource("repo://{owner}/{repo}/overview")

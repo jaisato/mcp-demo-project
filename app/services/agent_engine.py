@@ -70,10 +70,99 @@ class AgentEngine:
                 await self._handle_db_error("sesion de chat", exc)
                 active_session_id = session_id or "default-session"
 
+        # 1.1 Flujo Comparativa de Repositorios
+        compare_match = re.search(
+            r"(?:compara|compare|comparativa\s+entre|vs)\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s+(?:con|vs|y|and)\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)",
+            message,
+            re.IGNORECASE,
+        )
+        if compare_match:
+            repo_a = compare_match.group(1)
+            repo_b = compare_match.group(2)
+            try:
+                tool_res = await call_tool("compare_repositories", {"repo_a": repo_a, "repo_b": repo_b})
+                trace.append(
+                    ToolExecutionTrace(
+                        tool="compare_repositories",
+                        arguments={"repo_a": repo_a, "repo_b": repo_b},
+                        success=True,
+                        result_summary=f"Comparativa completada. Ganador: {tool_res.get('winner')}",
+                    )
+                )
+                ans = tool_res.get("summary", tool_res.get("verdict", "Comparativa finalizada."))
+                await self._record_assistant(active_session_id, ans, "compare_repositories", trace)
+                return AgentChatResponse(
+                    session_id=active_session_id,
+                    intent="compare_repositories",
+                    answer=ans,
+                    tool_trace=trace,
+                    data=tool_res,
+                )
+            except Exception as e:
+                trace.append(
+                    ToolExecutionTrace(
+                        tool="compare_repositories",
+                        arguments={"repo_a": repo_a, "repo_b": repo_b},
+                        success=False,
+                        error=str(e),
+                    )
+                )
+                ans = f"Error al comparar repositorios: {e}"
+                await self._record_assistant(active_session_id, ans, "error", trace)
+                return AgentChatResponse(session_id=active_session_id, intent="error", answer=ans, tool_trace=trace)
+
         # 2. Deteccion de repositorio
         repo_match = REPO_RE.search(message) or OWNER_REPO_RE.search(message)
         owner = options.get("owner") or (repo_match.group("owner") if repo_match else None)
         repo = options.get("repo") or (repo_match.group("repo") if repo_match else None)
+
+        # 2.1 Flujo Auditoria de Dependencias
+        is_deps = any(k in lower for k in ["dependencia", "dependencies", "dependencias", "libreria", "librerias", "packages", "paquetes"])
+        if is_deps and owner and repo:
+            try:
+                tool_res = await call_tool("github_dependency_audit", {"owner": owner, "repo": repo})
+                trace.append(
+                    ToolExecutionTrace(
+                        tool="github_dependency_audit",
+                        arguments={"owner": owner, "repo": repo},
+                        success=True,
+                        result_summary=f"Auditadas {tool_res.get('total_dependencies')} dependencias (score: {tool_res.get('score')})",
+                    )
+                )
+                manifests_str = ', '.join(tool_res.get('manifests_found', [])) or 'Ninguno'
+                pinning_pct = round(tool_res.get('pinning_ratio', 0) * 100, 1)
+                ans = (
+                    f"Auditoria de dependencias para **{owner}/{repo}**:\n"
+                    f"- **Score de Dependencias:** {tool_res.get('score')}/100\n"
+                    f"- **Total Dependencias:** {tool_res.get('total_dependencies')} "
+                    f"({tool_res.get('pinned_count')} fijadas, {tool_res.get('unpinned_count')} sin fijar)\n"
+                    f"- **Ratio de Pinning:** {pinning_pct}%\n"
+                    f"- **Manifiestos detectados:** {manifests_str}\n"
+                )
+                if tool_res.get('risks'):
+                    ans += '\n**Riesgos detectados:**\n'
+                    for r in tool_res['risks']:
+                        ans += f"- [{r.get('level')}] {r.get('title')}: {r.get('recommendation')}\n"
+                await self._record_assistant(active_session_id, ans, "github_dependency_audit", trace)
+                return AgentChatResponse(
+                    session_id=active_session_id,
+                    intent="github_dependency_audit",
+                    answer=ans,
+                    tool_trace=trace,
+                    data=tool_res,
+                )
+            except Exception as e:
+                trace.append(
+                    ToolExecutionTrace(
+                        tool="github_dependency_audit",
+                        arguments={"owner": owner, "repo": repo},
+                        success=False,
+                        error=str(e),
+                    )
+                )
+                ans = f"Error al auditar dependencias de {owner}/{repo}: {e}"
+                await self._record_assistant(active_session_id, ans, "error", trace)
+                return AgentChatResponse(session_id=active_session_id, intent="error", answer=ans, tool_trace=trace)
 
         # 3. Flujo 1: Auditoria + Generacion de Informe (Multi-paso)
         is_audit = any(k in lower for k in ["audita", "audit", "auditar", "informe", "reporte", "health", "salud"])
