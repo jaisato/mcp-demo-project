@@ -83,3 +83,16 @@ async def test_mcp_compare_repositories_tool(monkeypatch):
     assert res["repo_a"] == "ownerA/repo1"
     assert res["repo_b"] == "ownerB/repo2"
     assert "winner" in res
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner,repo", [("..", ".."), ("octocat", ".."), ("bad owner", "x")])
+async def test_repo_overview_resource_validates_identifiers(monkeypatch, owner, repo):
+    from app.mcp.server import repo_overview_resource
+
+    async def must_not_call(*_args, **_kwargs):
+        raise AssertionError("no debe llegar a la API de GitHub")
+
+    monkeypatch.setattr(github_service, "get_repo_overview", must_not_call)
+    with pytest.raises(ValueError):
+        await repo_overview_resource(owner, repo)
