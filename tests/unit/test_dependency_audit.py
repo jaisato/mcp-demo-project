@@ -85,3 +85,62 @@ def test_dependency_audit_empty_manifests():
     assert result.total_dependencies == 0
     assert result.score == 0.0
     assert any(r.code == "NO_MANIFEST_FOUND" for r in result.risks)
+
+
+def test_dependency_audit_python_extras():
+    manifests = {
+        "requirements.txt": "requests[socks]==2.32.3\nurllib3[secure]>=2.0.0",
+        "pyproject.toml": """
+[project]
+dependencies = [
+    "uvicorn[standard]==0.30.0",
+]
+"""
+    }
+    result = AuditService.audit_dependencies("owner", "repo", manifests)
+    assert result.total_dependencies == 3
+    assert result.pinned_count == 2
+    assert result.unpinned_count == 1
+
+
+def test_dependency_audit_go_pseudo_version():
+    manifests = {
+        "go.mod": """
+module example.com/app
+
+go 1.22
+
+require (
+    github.com/gin-gonic/gin v1.9.1
+    github.com/stretchr/testify v0.0.0-20260101120000-123456789abc
+)
+"""
+    }
+    result = AuditService.audit_dependencies("owner", "repo", manifests)
+    assert result.total_dependencies == 2
+    assert result.pinned_count == 2
+    assert result.unpinned_count == 0
+    assert result.pinning_ratio == 1.0
+
+
+def test_dependency_audit_cargo_and_npm_ranges():
+    manifests = {
+        "Cargo.toml": """
+[dependencies]
+serde = "=1.0.104"
+tokio = "1.0"
+""",
+        "package.json": """{
+            "dependencies": {
+                "exact": "1.2.3",
+                "range_x": "1.x",
+                "tilde": "~2.1.0"
+            }
+        }"""
+    }
+    result = AuditService.audit_dependencies("owner", "repo", manifests)
+    # Cargo: 1 pinned (=1.0.104), 1 unpinned (tokio 1.0)
+    # npm: 1 pinned (1.2.3), 2 unpinned (1.x, ~2.1.0)
+    assert result.total_dependencies == 5
+    assert result.pinned_count == 2
+    assert result.unpinned_count == 3

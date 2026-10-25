@@ -420,7 +420,7 @@ class AuditService:
                     if len(parts) >= 2:
                         pkg_name = parts[0]
                         version = parts[1]
-                        is_pinned = bool(version and not version.startswith("v0.0.0-") and "*" not in version)
+                        is_pinned = bool(version and "*" not in version)
                         items.append(
                             DependencyItem(
                                 name=pkg_name,
