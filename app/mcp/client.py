@@ -71,11 +71,17 @@ class _PersistentSessionManager:
         async with self._lock:
             if self._session is not None and self._task is not None and not self._task.done():
                 return self._session
-            loop = asyncio.get_running_loop()
-            self._ready = loop.create_future()
-            self._stop = asyncio.Event()
-            self._task = loop.create_task(self._runner(self._ready, self._stop))
-            return await self._ready
+            if (
+                self._task is None
+                or self._task.done()
+                or self._ready is None
+                or (self._ready.done() and self._ready.exception() is not None)
+            ):
+                loop = asyncio.get_running_loop()
+                self._ready = loop.create_future()
+                self._stop = asyncio.Event()
+                self._task = loop.create_task(self._runner(self._ready, self._stop))
+            return await asyncio.shield(self._ready)
 
     async def close(self) -> None:
         async with self._lock:

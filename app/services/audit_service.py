@@ -285,7 +285,8 @@ class AuditService:
                 if match:
                     pkg_name = match.group(1)
                     spec = match.group(2).strip() or None
-                    is_pinned = bool(spec and spec.startswith("==") and "*" not in spec)
+                    spec_no_extras = re.sub(r"^\[[^\]]*\]\s*", "", spec) if spec else ""
+                    is_pinned = bool(spec_no_extras and spec_no_extras.startswith("==") and "*" not in spec_no_extras)
                     items.append(
                         DependencyItem(
                             name=pkg_name,
@@ -305,7 +306,12 @@ class AuditService:
                     if isinstance(deps, dict):
                         for pkg_name, spec in deps.items():
                             spec_str = str(spec)
-                            is_pinned = not any(spec_str.startswith(p) for p in ["^", "~", ">", "<", "*"]) and spec_str != "latest"
+                            is_pinned = bool(
+                                re.fullmatch(
+                                    r"=?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
+                                    spec_str.strip(),
+                                )
+                            )
                             items.append(
                                 DependencyItem(
                                     name=pkg_name,
@@ -329,7 +335,10 @@ class AuditService:
                         if match:
                             pkg_name = match.group(1)
                             spec = match.group(2).strip() or None
-                            is_pinned = bool(spec and spec.startswith("==") and "*" not in spec)
+                            spec_no_extras = re.sub(r"^\[[^\]]*\]\s*", "", spec) if spec else ""
+                            is_pinned = bool(
+                                spec_no_extras and spec_no_extras.startswith("==") and "*" not in spec_no_extras
+                            )
                             items.append(
                                 DependencyItem(
                                     name=pkg_name,
@@ -345,7 +354,12 @@ class AuditService:
                         if pkg_name.lower() == "python":
                             continue
                         spec_str = str(spec) if not isinstance(spec, dict) else str(spec.get("version", ""))
-                        is_pinned = not any(spec_str.startswith(p) for p in ["^", "~", ">", "<", "*"]) and spec_str != "latest"
+                        is_pinned = bool(
+                            re.fullmatch(
+                                r"={0,2}\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
+                                spec_str.strip(),
+                            )
+                        )
                         items.append(
                             DependencyItem(
                                 name=pkg_name,
@@ -374,7 +388,10 @@ class AuditService:
                     parts = line.split("=", 1)
                     pkg_name = parts[0].strip()
                     spec_str = parts[1].strip().strip('"').strip("'")
-                    is_pinned = not any(spec_str.startswith(p) for p in ["*", "^", "~", ">", "<"])
+                    if "{" in spec_str:
+                        ver_match = re.search(r'version\s*=\s*["\']([^"\']+)["\']', spec_str)
+                        spec_str = ver_match.group(1).strip() if ver_match else spec_str
+                    is_pinned = bool(spec_str.startswith("=") and "*" not in spec_str)
                     items.append(
                         DependencyItem(
                             name=pkg_name,
