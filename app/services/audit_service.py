@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import json
+import re
+import tomllib
 from datetime import datetime, timezone
 
 from app.domain.audit import (
+    DependencyAuditResult,
+    DependencyItem,
     HealthBreakdown,
+    RepoComparisonResult,
     RiskAlert,
 )
 from app.domain.github import RepoActivity, RepoOverview, TechStackItem
@@ -234,3 +240,384 @@ class AuditService:
 ---
 *Informe generado automaticamente por RepoLens MCP Suite.*
 """
+
+    @staticmethod
+    def audit_dependencies(
+        owner: str,
+        repo: str,
+        manifests: dict[str, str],
+    ) -> DependencyAuditResult:
+        items: list[DependencyItem] = []
+        risks: list[RiskAlert] = []
+        found_manifests = list(manifests.keys())
+
+        if not manifests:
+            risks.append(
+                RiskAlert(
+                    level="INFO",
+                    code="NO_MANIFEST_FOUND",
+                    title="Sin manifiestos de dependencias",
+                    description="No se detectaron archivos comunes de dependencias (requirements.txt, package.json, pyproject.toml, Cargo.toml, go.mod).",
+                    recommendation="Incluir un archivo de manifiesto estandar para rastrear dependencias.",
+                )
+            )
+            return DependencyAuditResult(
+                owner=owner,
+                repo=repo,
+                total_dependencies=0,
+                pinned_count=0,
+                unpinned_count=0,
+                pinning_ratio=0.0,
+                manifests_found=[],
+                dependencies=[],
+                risks=risks,
+                score=0.0,
+            )
+
+        # 1. Parse requirements.txt
+        if "requirements.txt" in manifests:
+            raw = manifests["requirements.txt"]
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or line.startswith("-") or line.startswith("git+"):
+                    continue
+                match = re.match(r"^([A-Za-z0-9_.-]+)(.*)$", line)
+                if match:
+                    pkg_name = match.group(1)
+                    spec = match.group(2).strip() or None
+                    spec_no_extras = re.sub(r"^\[[^\]]*\]\s*", "", spec) if spec else ""
+                    is_pinned = bool(spec_no_extras and spec_no_extras.startswith("==") and "*" not in spec_no_extras)
+                    items.append(
+                        DependencyItem(
+                            name=pkg_name,
+                            specifier=spec,
+                            is_pinned=is_pinned,
+                            manifest_file="requirements.txt",
+                            category="runtime",
+                        )
+                    )
+
+        # 2. Parse package.json
+        if "package.json" in manifests:
+            try:
+                pkg_data = json.loads(manifests["package.json"])
+                for cat, is_dev in [("dependencies", "runtime"), ("devDependencies", "dev")]:
+                    deps = pkg_data.get(cat, {})
+                    if isinstance(deps, dict):
+                        for pkg_name, spec in deps.items():
+                            spec_str = str(spec)
+                            is_pinned = bool(
+                                re.fullmatch(
+                                    r"=?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
+                                    spec_str.strip(),
+                                )
+                            )
+                            items.append(
+                                DependencyItem(
+                                    name=pkg_name,
+                                    specifier=spec_str,
+                                    is_pinned=is_pinned,
+                                    manifest_file="package.json",
+                                    category=is_dev,
+                                )
+                            )
+            except Exception:
+                pass
+
+        # 3. Parse pyproject.toml
+        if "pyproject.toml" in manifests:
+            try:
+                data = tomllib.loads(manifests["pyproject.toml"])
+                proj_deps = data.get("project", {}).get("dependencies", [])
+                if isinstance(proj_deps, list):
+                    for dep in proj_deps:
+                        match = re.match(r"^([A-Za-z0-9_.-]+)(.*)$", dep.strip())
+                        if match:
+                            pkg_name = match.group(1)
+                            spec = match.group(2).strip() or None
+                            spec_no_extras = re.sub(r"^\[[^\]]*\]\s*", "", spec) if spec else ""
+                            is_pinned = bool(
+                                spec_no_extras and spec_no_extras.startswith("==") and "*" not in spec_no_extras
+                            )
+                            items.append(
+                                DependencyItem(
+                                    name=pkg_name,
+                                    specifier=spec,
+                                    is_pinned=is_pinned,
+                                    manifest_file="pyproject.toml",
+                                    category="runtime",
+                                )
+                            )
+                poetry_deps = data.get("tool", {}).get("poetry", {}).get("dependencies", {})
+                if isinstance(poetry_deps, dict):
+                    for pkg_name, spec in poetry_deps.items():
+                        if pkg_name.lower() == "python":
+                            continue
+                        spec_str = str(spec) if not isinstance(spec, dict) else str(spec.get("version", ""))
+                        is_pinned = bool(
+                            re.fullmatch(
+                                r"={0,2}\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?",
+                                spec_str.strip(),
+                            )
+                        )
+                        items.append(
+                            DependencyItem(
+                                name=pkg_name,
+                                specifier=spec_str,
+                                is_pinned=is_pinned,
+                                manifest_file="pyproject.toml (poetry)",
+                                category="runtime",
+                            )
+                        )
+            except Exception:
+                pass
+
+        # 4. Parse Cargo.toml
+        if "Cargo.toml" in manifests:
+            raw = manifests["Cargo.toml"]
+            in_deps = False
+            for line in raw.splitlines():
+                line = line.strip()
+                if line.startswith("[dependencies"):
+                    in_deps = True
+                    continue
+                elif line.startswith("[") and not line.startswith("[dependencies"):
+                    in_deps = False
+                    continue
+                if in_deps and "=" in line and not line.startswith("#"):
+                    parts = line.split("=", 1)
+                    pkg_name = parts[0].strip()
+                    spec_str = parts[1].strip().strip('"').strip("'")
+                    if "{" in spec_str:
+                        ver_match = re.search(r'version\s*=\s*["\']([^"\']+)["\']', spec_str)
+                        spec_str = ver_match.group(1).strip() if ver_match else spec_str
+                    is_pinned = bool(spec_str.startswith("=") and "*" not in spec_str)
+                    items.append(
+                        DependencyItem(
+                            name=pkg_name,
+                            specifier=spec_str,
+                            is_pinned=is_pinned,
+                            manifest_file="Cargo.toml",
+                            category="runtime",
+                        )
+                    )
+
+        # 5. Parse go.mod
+        if "go.mod" in manifests:
+            raw = manifests["go.mod"]
+            in_require = False
+            for line in raw.splitlines():
+                line = line.strip()
+                if line.startswith("require ("):
+                    in_require = True
+                    continue
+                elif in_require and line == ")":
+                    in_require = False
+                    continue
+                if in_require or line.startswith("require "):
+                    clean = line.replace("require ", "").strip()
+                    parts = clean.split()
+                    if len(parts) >= 2:
+                        pkg_name = parts[0]
+                        version = parts[1]
+                        is_pinned = bool(version and not version.startswith("v0.0.0-") and "*" not in version)
+                        items.append(
+                            DependencyItem(
+                                name=pkg_name,
+                                specifier=version,
+                                is_pinned=is_pinned,
+                                manifest_file="go.mod",
+                                category="runtime",
+                            )
+                        )
+
+        total = len(items)
+        pinned = sum(1 for it in items if it.is_pinned)
+        unpinned = total - pinned
+        pinning_ratio = round(pinned / total, 3) if total > 0 else 0.0
+
+        wildcard_count = sum(1 for it in items if it.specifier and ("*" in it.specifier or it.specifier == "latest"))
+        if wildcard_count > 0:
+            risks.append(
+                RiskAlert(
+                    level="CRITICAL",
+                    code="WILDCARD_DEPENDENCIES",
+                    title=f"{wildcard_count} dependencias con comodin o version 'latest'",
+                    description="El uso de versiones comodin ('*' o 'latest') expone el proyecto a roturas imprevistas y ataques de cadena de suministro.",
+                    recommendation="Sustituir comodines por rangos acotados o versiones fijas con hash verificable.",
+                )
+            )
+
+        if unpinned > 0:
+            risks.append(
+                RiskAlert(
+                    level="WARNING",
+                    code="UNPINNED_DEPENDENCIES",
+                    title=f"{unpinned} dependencias sin fijar version exacta",
+                    description=f"{round((unpinned / total) * 100, 1) if total > 0 else 0}% de las dependencias analizadas no tienen version fija (==).",
+                    recommendation="Fijar versiones exactas en entornos de produccion o usar archivos de lock (package-lock.json, poetry.lock, Pipfile.lock).",
+                )
+            )
+
+        base_score = 50.0
+        pinning_score = pinning_ratio * 50.0
+        score = round(base_score + pinning_score, 1)
+        if wildcard_count > 0:
+            score = max(0.0, round(score - (wildcard_count * 15.0), 1))
+
+        return DependencyAuditResult(
+            owner=owner,
+            repo=repo,
+            total_dependencies=total,
+            pinned_count=pinned,
+            unpinned_count=unpinned,
+            pinning_ratio=pinning_ratio,
+            manifests_found=found_manifests,
+            dependencies=items,
+            risks=risks,
+            score=min(100.0, max(0.0, score)),
+        )
+
+    @staticmethod
+    def compare_repositories(
+        overview_a: RepoOverview,
+        overview_b: RepoOverview,
+        activity_a: RepoActivity,
+        activity_b: RepoActivity,
+        score_a: float,
+        grade_a: str,
+        score_b: float,
+        grade_b: str,
+        tech_stack_a: list[TechStackItem] | None = None,
+        tech_stack_b: list[TechStackItem] | None = None,
+    ) -> RepoComparisonResult:
+        tech_stack_a = tech_stack_a or []
+        tech_stack_b = tech_stack_b or []
+
+        points_a = 0
+        points_b = 0
+
+        if score_a > score_b + 5:
+            points_a += 2
+        elif score_b > score_a + 5:
+            points_b += 2
+        elif score_a > score_b:
+            points_a += 1
+        elif score_b > score_a:
+            points_b += 1
+
+        if overview_a.stars > overview_b.stars:
+            points_a += 1
+        elif overview_b.stars > overview_a.stars:
+            points_b += 1
+
+        if activity_a.recent_commits_count > activity_b.recent_commits_count:
+            points_a += 1
+        elif activity_b.recent_commits_count > activity_a.recent_commits_count:
+            points_b += 1
+
+        has_ci_a = any(t.category == "ci_cd" for t in tech_stack_a)
+        has_ci_b = any(t.category == "ci_cd" for t in tech_stack_b)
+        if has_ci_a and not has_ci_b:
+            points_a += 1
+        elif has_ci_b and not has_ci_a:
+            points_b += 1
+
+        if points_a > points_b:
+            winner = "repo_a"
+            winner_name = overview_a.full_name
+            verdict = (
+                f"{overview_a.full_name} presenta mejor perfil global ({points_a} vs {points_b} puntos comparativos) "
+                f"con una calificacion de {grade_a} ({score_a}/100) frente a {grade_b} ({score_b}/100)."
+            )
+        elif points_b > points_a:
+            winner = "repo_b"
+            winner_name = overview_b.full_name
+            verdict = (
+                f"{overview_b.full_name} presenta mejor perfil global ({points_b} vs {points_a} puntos comparativos) "
+                f"con una calificacion de {grade_b} ({score_b}/100) frente a {grade_a} ({score_a}/100)."
+            )
+        else:
+            winner = "tie"
+            winner_name = "Empate tecnico"
+            verdict = (
+                f"Ambos repositorios presentan niveles de madurez muy similares ({score_a} vs {score_b} puntos). "
+                f"La eleccion depende de requerimientos funcionales especificos."
+            )
+
+        summary = f"""# Comparativa de Repositorios: {overview_a.full_name} vs {overview_b.full_name}
+
+| Criterio | {overview_a.full_name} | {overview_b.full_name} |
+|---|---|---|
+| **Health Score** | **{score_a}** ({grade_a}) | **{score_b}** ({grade_b}) |
+| **Estrellas** | ⭐ {overview_a.stars:,} | ⭐ {overview_b.stars:,} |
+| **Forks** | 🍴 {overview_a.forks:,} | 🍴 {overview_b.forks:,} |
+| **Issues Abiertos** | 📌 {overview_a.open_issues} | 📌 {overview_b.open_issues} |
+| **Commits Recientes (90d)** | 💻 {activity_a.recent_commits_count} | 💻 {activity_b.recent_commits_count} |
+| **Ultimo Release** | 🏷️ {activity_a.latest_release_tag or "Sin releases"} | 🏷️ {activity_b.latest_release_tag or "Sin releases"} |
+| **Licencia SPDX** | ⚖️ {overview_a.license or "N/A"} | ⚖️ {overview_b.license or "N/A"} |
+| **Integracion Continua** | {"✅ Detectada" if has_ci_a else "❌ No"} | {"✅ Detectada" if has_ci_b else "❌ No"} |
+
+### 🏆 Veredicto: {winner_name}
+{verdict}
+"""
+
+        return RepoComparisonResult(
+            repo_a=overview_a.full_name,
+            repo_b=overview_b.full_name,
+            overview_a=overview_a,
+            overview_b=overview_b,
+            activity_a=activity_a,
+            activity_b=activity_b,
+            score_a=score_a,
+            grade_a=grade_a,
+            score_b=score_b,
+            grade_b=grade_b,
+            winner=winner,
+            verdict=verdict,
+            summary=summary,
+        )
+
+    @staticmethod
+    def generate_badge_svg(score: float, grade: str, label: str = "RepoLens") -> str:
+        color_map = {
+            "A+": "#4c1",
+            "A": "#4c1",
+            "B": "#97ca00",
+            "C": "#dfb317",
+            "D": "#fe7d37",
+            "F": "#e05d44",
+        }
+        color = color_map.get(grade.upper(), "#9f9f9f")
+        text_val = f"{score:.0f}% {grade}"
+
+        label_len = len(label)
+        val_len = len(text_val)
+        w_left = max(55, label_len * 7 + 12)
+        w_right = max(50, val_len * 7 + 14)
+        total_w = w_left + w_right
+        x_left = w_left / 2
+        x_right = w_left + (w_right / 2)
+
+        return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" role="img" aria-label="{label}: {text_val}">
+  <title>{label}: {text_val}</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
+    <stop offset="1" stop-opacity=".1"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="{total_w}" height="20" rx="3" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="{w_left}" height="20" fill="#555"/>
+    <rect x="{w_left}" width="{w_right}" height="20" fill="{color}"/>
+    <rect width="{total_w}" height="20" fill="url(#s)"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
+    <text aria-hidden="true" x="{int(x_left * 10)}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{w_left * 8 - 140}">{label}</text>
+    <text x="{int(x_left * 10)}" y="140" transform="scale(.1)" fill="#fff" textLength="{w_left * 8 - 140}">{label}</text>
+    <text aria-hidden="true" x="{int(x_right * 10)}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{w_right * 8 - 140}">{text_val}</text>
+    <text x="{int(x_right * 10)}" y="140" transform="scale(.1)" fill="#fff" textLength="{w_right * 8 - 140}">{text_val}</text>
+  </g>
+</svg>"""
+

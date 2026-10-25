@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import shlex
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
@@ -25,7 +26,6 @@ from app.core.exceptions import (
 logger = logging.getLogger(__name__)
 
 
-
 def _server_params() -> StdioServerParameters:
     cmd = settings.MCP_SERVER_CMD
     parts = shlex.split(cmd)
@@ -35,14 +35,82 @@ def _server_params() -> StdioServerParameters:
     return StdioServerParameters(command=parts[0], args=parts[1:], env=env)
 
 
+class _PersistentSessionManager:
+    """Keeps a single stdio MCP subprocess alive inside one owner task so anyio
+    cancel scopes enter and exit in the same task while callers reuse the session."""
+
+    def __init__(self) -> None:
+        self._task: asyncio.Task[None] | None = None
+        self._ready: asyncio.Future[ClientSession] | None = None
+        self._stop: asyncio.Event | None = None
+        self._session: ClientSession | None = None
+        self._lock = asyncio.Lock()
+
+    async def _runner(
+        self,
+        ready: asyncio.Future[ClientSession],
+        stop_event: asyncio.Event,
+    ) -> None:
+        try:
+            async with (
+                stdio_client(_server_params()) as (read, write),
+                ClientSession(read, write) as session,
+            ):
+                await session.initialize()
+                self._session = session
+                if not ready.done():
+                    ready.set_result(session)
+                await stop_event.wait()
+        except BaseException as exc:
+            if not ready.done():
+                ready.set_exception(exc)
+        finally:
+            self._session = None
+
+    async def acquire(self) -> ClientSession:
+        async with self._lock:
+            if self._session is not None and self._task is not None and not self._task.done():
+                return self._session
+            if (
+                self._task is None
+                or self._task.done()
+                or self._ready is None
+                or (self._ready.done() and self._ready.exception() is not None)
+            ):
+                loop = asyncio.get_running_loop()
+                self._ready = loop.create_future()
+                self._stop = asyncio.Event()
+                self._task = loop.create_task(self._runner(self._ready, self._stop))
+            return await asyncio.shield(self._ready)
+
+    async def close(self) -> None:
+        async with self._lock:
+            if self._stop is not None:
+                self._stop.set()
+            if self._task is not None:
+                with suppress(BaseException):
+                    await self._task
+            self._task = None
+            self._ready = None
+            self._stop = None
+            self._session = None
+
+
+_manager = _PersistentSessionManager()
+
+
 @asynccontextmanager
 async def mcp_session():
-    async with (
-        stdio_client(_server_params()) as (read, write),
-        ClientSession(read, write) as session,
-    ):
-        await session.initialize()
+    try:
+        session = await _manager.acquire()
         yield session
+    except Exception:
+        await _manager.close()
+        raise
+
+
+async def close_mcp_session() -> None:
+    await _manager.close()
 
 
 def _jsonable(value: Any) -> Any:

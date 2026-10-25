@@ -21,6 +21,98 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_FORMATS = {"markdown", "md", "html", "pdf", "docx", "txt"}
 
+_DROP_CONTENT_TAGS = {"script", "iframe", "object", "embed", "style"}
+_DROP_TAGS = _DROP_CONTENT_TAGS | {"link", "meta", "base", "form"}
+_VOID_TAGS = {
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+}
+_URL_ATTRS = {"href", "src", "action", "formaction", "xlink:href"}
+_DANGEROUS_SCHEME_RE = re.compile(
+    r"^\s*(?:javascript|vbscript|data\s*:\s*text/html)\s*:",
+    flags=re.IGNORECASE,
+)
+
+
+def sanitize_html_fragment(raw_html: str) -> str:
+    from html.parser import HTMLParser
+
+    class _SafeHTMLSanitizer(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=False)
+            self._chunks: list[str] = []
+            self._drop_depth = 0
+
+        def _clean_attrs(self, attrs: list[tuple[str, str | None]]) -> str:
+            rendered: list[str] = []
+            for name, value in attrs:
+                lower = name.lower()
+                if lower.startswith("on") or lower == "srcdoc":
+                    continue
+                if value is None:
+                    rendered.append(f" {name}")
+                    continue
+                cleaned_val = value
+                normalized = re.sub(r"[\x00-\x20]+", "", value)
+                if lower in _URL_ATTRS and _DANGEROUS_SCHEME_RE.match(normalized):
+                    cleaned_val = "#"
+                rendered.append(f' {name}="{html.escape(cleaned_val, quote=True)}"')
+            return "".join(rendered)
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            lower = tag.lower()
+            if lower in _DROP_CONTENT_TAGS:
+                self._drop_depth += 1
+                return
+            if self._drop_depth > 0 or lower in _DROP_TAGS:
+                return
+            self._chunks.append(f"<{tag}{self._clean_attrs(attrs)}>")
+
+        def handle_endtag(self, tag: str) -> None:
+            lower = tag.lower()
+            if lower in _DROP_CONTENT_TAGS:
+                if self._drop_depth > 0:
+                    self._drop_depth -= 1
+                return
+            if self._drop_depth > 0 or lower in _DROP_TAGS or lower in _VOID_TAGS:
+                return
+            self._chunks.append(f"</{tag}>")
+
+        def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            lower = tag.lower()
+            if self._drop_depth > 0 or lower in _DROP_TAGS:
+                return
+            self._chunks.append(f"<{tag}{self._clean_attrs(attrs)} />")
+
+        def handle_data(self, data: str) -> None:
+            if self._drop_depth == 0:
+                self._chunks.append(html.escape(data, quote=False))
+
+        def handle_entityref(self, name: str) -> None:
+            if self._drop_depth == 0:
+                self._chunks.append(f"&{name};")
+
+        def handle_charref(self, name: str) -> None:
+            if self._drop_depth == 0:
+                self._chunks.append(f"&#{name};")
+
+    parser = _SafeHTMLSanitizer()
+    parser.feed(raw_html)
+    parser.close()
+    return "".join(parser._chunks)
+
 
 def slugify(value: str) -> str:
     value = re.sub(r"[^a-zA-Z0-9_-]+", "-", value.strip().lower()).strip("-")
@@ -81,7 +173,7 @@ class DocumentService:
 
     def _generate_html(self, text: str, title: str, file_id: str) -> Path:
         path = self.output_dir / f"{file_id}.html"
-        body_html = md.markdown(text.strip(), extensions=["extra", "sane_lists", "tables"])
+        body_html = sanitize_html_fragment(md.markdown(text.strip(), extensions=["extra", "sane_lists", "tables"]))
         html_content = f"""<!doctype html>
 <html lang="es">
 <head>

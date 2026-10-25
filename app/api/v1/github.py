@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.core.exceptions import GitHubValidationException
 from app.core.observability import timed_operation
+from app.domain.audit import DependencyAuditResult
 from app.domain.github import RepoActivity, TechStackItem, UserRepoItem
 from app.mcp.client import call_tool
 from app.services.github_service import GitHubService
@@ -74,3 +75,10 @@ async def get_repo_tech_stack(owner: str, repo: str):
         result = await call_tool("github_tech_stack", {"owner": owner, "repo": repo})
     return result
 
+@router.get("/repo/{owner}/{repo}/dependencies", response_model=DependencyAuditResult)
+async def get_repo_dependencies(owner: str, repo: str):
+    """Audita los manifiestos de dependencias y riesgos de versionado de un repositorio."""
+    _validate_github_identifiers(owner=owner, repo=repo)
+    with timed_operation("mcp_github_dependency_audit"):
+        result = await call_tool("github_dependency_audit", {"owner": owner, "repo": repo})
+    return result

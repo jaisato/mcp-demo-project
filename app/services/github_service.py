@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import base64
 import logging
 import re
 import time
@@ -321,3 +323,39 @@ class GitHubService:
             )
 
         return items
+
+    async def get_file_content(self, owner: str, repo: str, path: str) -> str | None:
+        owner, repo = self.validate_owner(owner), self.validate_repo(repo)
+        clean_path = path.lstrip("/")
+        if not clean_path or ".." in clean_path:
+            raise ValueError(f"Ruta de archivo no valida: {path!r}")
+
+        try:
+            data = await self._request(f"/repos/{owner}/{repo}/contents/{clean_path}")
+            if isinstance(data, dict) and data.get("encoding") == "base64" and "content" in data:
+                raw_b64 = data.get("content", "")
+                return base64.b64decode(raw_b64).decode("utf-8", errors="replace")
+            return None
+        except GitHubResourceNotFoundException:
+            return None
+        except GitHubApiException as exc:
+            if exc.status_code == 409 or "empty" in str(exc).lower():
+                return None
+            raise
+
+    async def get_dependency_manifests(self, owner: str, repo: str) -> dict[str, str]:
+        owner, repo = self.validate_owner(owner), self.validate_repo(repo)
+        candidates = [
+            "requirements.txt",
+            "pyproject.toml",
+            "package.json",
+            "Cargo.toml",
+            "go.mod",
+        ]
+
+        async def fetch(path: str) -> tuple[str, str | None]:
+            content = await self.get_file_content(owner, repo, path)
+            return path, content
+
+        results = await asyncio.gather(*(fetch(c) for c in candidates))
+        return {path: content for path, content in results if content is not None}

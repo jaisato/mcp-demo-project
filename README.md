@@ -15,6 +15,8 @@ Una plataforma completa y extensible construida sobre **Model Context Protocol (
     - `repo_health_audit`: Evaluación ponderada del Health Score (0-100) en 4 áreas clave.
     - `convert_document`: Conversión documental avanzada con formato visual corporativo.
     - `generate_audit_report`: Herramienta compuesta end-to-end (auditoría + generación directa).
+    - `github_dependency_audit`: Auditoría de manifiestos (requirements.txt, package.json, pyproject.toml, Cargo.toml, go.mod), ratio de pinning y riesgos de supply chain.
+    - `compare_repositories`: Comparativa exhaustiva side-by-side de dos repositorios con métricas diferenciales y veredicto automatizado.
   - **Recursos (`@mcp.resource`)**:
     - `repo://{owner}/{repo}/overview`: Acceso directo al overview del repositorio.
   - **Prompts (`@mcp.prompt`)**:
@@ -31,6 +33,9 @@ Una plataforma completa y extensible construida sobre **Model Context Protocol (
   - PDF profesional con **ReportLab** (encabezados, tablas formateadas con bordes, insignias y numeración).
   - Soporte DOCX, HTML5 semántico, Markdown y TXT.
   - Descargas seguras con prevención de ataques Path Traversal.
+- **Insignias SVG Dinamicas (Shields.io style)**:
+  - Generacion vectorial nativa (`image/svg+xml`) de badges para READMEs (`/api/v1/badges/{owner}/{repo}.svg`).
+  - Codificacion por colores segun la calificacion global (A+, A, B, C, D, F) y cache HTTP.
 - **Observabilidad de Producción**:
   - Métricas de negocio en Prometheus (`:9100/metrics` y `:9090`).
   - Trazas distribuidas con OpenTelemetry Collector (`:4317`).

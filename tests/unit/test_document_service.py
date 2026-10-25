@@ -70,3 +70,18 @@ def test_collision_resistant_filenames(tmp_path):
     # Verify the hex UUID has 32 hex characters
     uuid_part = r1["id"].split("-")[-1]
     assert len(uuid_part) == 32
+
+
+def test_convert_html_strips_xss_payloads(tmp_path):
+    svc = DocumentService(output_dir=tmp_path)
+    payload = (
+        "# Informe\n\n"
+        "<script>alert('xss')</script>\n"
+        '<img src="x" onerror="alert(1)" />\n'
+        "[enlace](javascript:alert(2))\n"
+    )
+    res = svc.convert(payload, "html", "Informe XSS")
+    content = (tmp_path / res["filename"]).read_text(encoding="utf-8")
+    assert "<script" not in content.lower()
+    assert "onerror=" not in content.lower()
+    assert "javascript:" not in content.lower()

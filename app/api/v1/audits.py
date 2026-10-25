@@ -3,15 +3,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.observability import AUDITS_TOTAL, timed_operation
 from app.db.database import get_db
 from app.db.repository import AuditRepository, DocumentRepository
-from app.domain.audit import AuditListItem
+from app.domain.audit import AuditListItem, RepoComparisonResult
 from app.mcp.client import call_tool
+from app.services.audit_service import AuditService
 
 router = APIRouter(prefix="/audits", tags=["Audits"])
 
@@ -173,3 +174,37 @@ async def get_audit_detail(
         "summary": audit.summary,
         "created_at": audit.created_at,
     }
+
+class CompareReposRequest(BaseModel):
+    repo_a: str = Field(..., description="Primer repositorio en formato 'owner/repo'")
+    repo_b: str = Field(..., description="Segundo repositorio en formato 'owner/repo'")
+
+
+@router.post("/compare", response_model=RepoComparisonResult)
+async def compare_repos(payload: CompareReposRequest):
+    """Compara dos repositorios en salud, actividad, comunidad y stack tecnologico."""
+    with timed_operation("audit_compare"):
+        result = await call_tool(
+            "compare_repositories",
+            {"repo_a": payload.repo_a, "repo_b": payload.repo_b},
+        )
+    return result
+
+
+@router.get("/{audit_id}/badge.svg")
+async def get_audit_badge(
+    audit_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Genera una insignia SVG dinamica con la calificacion de la auditoria."""
+    repo = AuditRepository(db)
+    audit = await repo.get_by_id(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Auditoria no encontrada")
+    svg = AuditService.generate_badge_svg(score=audit.health_score, grade=audit.grade)
+    return Response(
+        content=svg,
+        media_type="image/svg+xml",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
