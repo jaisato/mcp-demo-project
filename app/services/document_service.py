@@ -21,7 +21,10 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_FORMATS = {"markdown", "md", "html", "pdf", "docx", "txt"}
 
-_DROP_CONTENT_TAGS = {"script", "iframe", "object", "embed", "style"}
+# svg/math se eliminan enteros: admiten vectores que no pasan por atributos de URL
+# conocidos (p. ej. <animate attributeName="href" values="javascript:...">) y el
+# Markdown nunca los genera.
+_DROP_CONTENT_TAGS = {"script", "iframe", "object", "embed", "style", "svg", "math"}
 _DROP_TAGS = _DROP_CONTENT_TAGS | {"link", "meta", "base", "form"}
 _VOID_TAGS = {
     "area",
@@ -40,10 +43,17 @@ _VOID_TAGS = {
     "wbr",
 }
 _URL_ATTRS = {"href", "src", "action", "formaction", "xlink:href"}
+# Se aplica al valor sin espacios ni caracteres de control. Antes el patron exigia
+# "data:text/html:" (dos puntos al final) y dejaba pasar "data:text/html,<script>".
+# Solo se admiten data: de imagen raster; el resto de data: se neutraliza.
 _DANGEROUS_SCHEME_RE = re.compile(
-    r"^\s*(?:javascript|vbscript|data\s*:\s*text/html)\s*:",
+    r"^(?:javascript:|vbscript:|data:(?!image/(?:png|gif|jpe?g|webp)[;,]))",
     flags=re.IGNORECASE,
 )
+
+# Tope de tamano del texto a convertir: sin el, una sola peticion (API o tool MCP)
+# podia pedir un PDF/DOCX de cientos de MB y bloquear el worker y el disco.
+MAX_TEXT_CHARS = 200_000
 
 
 def sanitize_html_fragment(raw_html: str) -> str:
@@ -141,6 +151,11 @@ class DocumentService:
 
         if not text or not text.strip():
             raise DocumentProcessingException("El contenido del documento no puede estar vacio.")
+
+        if len(text) > MAX_TEXT_CHARS:
+            raise DocumentProcessingException(
+                f"El contenido supera el maximo de {MAX_TEXT_CHARS} caracteres ({len(text)})."
+            )
 
         file_id = f"{slugify(title)}-{uuid.uuid4().hex}"
 

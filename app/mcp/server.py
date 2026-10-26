@@ -232,6 +232,10 @@ async def compare_repositories(repo_a: str, repo_b: str) -> dict[str, Any]:
 @mcp.resource("repo://{owner}/{repo}/overview")
 async def repo_overview_resource(owner: str, repo: str) -> str:
     """Recurso MCP que expone el overview en formato Markdown estructurado."""
+    # Igual que las tools: sin validar, owner/repo se interpolaban en la ruta de la
+    # API de GitHub (p. ej. ".." reescribia la URL a otro endpoint con el token).
+    owner = _check_owner(owner)
+    repo = _check_repo(repo)
     overview = await github_service.get_repo_overview(owner, repo)
     return f"# {overview.full_name}\n\n{overview.description or 'Sin descripcion'}\n- Stars: {overview.stars}\n- Language: {overview.language}\n- License: {overview.license}"
 

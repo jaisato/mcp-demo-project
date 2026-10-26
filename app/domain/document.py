@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 
 class ConvertRequest(BaseModel):
-    text: str = Field(..., min_length=1, description="Texto o Markdown para convertir")
+    text: str = Field(..., min_length=1, max_length=200_000, description="Texto o Markdown para convertir")
     target_format: str = Field("html", pattern="^(markdown|md|html|pdf|docx|txt)$")
     title: str = Field("Documento generado por MCP", min_length=1, max_length=150)
 

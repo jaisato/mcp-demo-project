@@ -85,3 +85,38 @@ def test_convert_html_strips_xss_payloads(tmp_path):
     assert "<script" not in content.lower()
     assert "onerror=" not in content.lower()
     assert "javascript:" not in content.lower()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '<a href="data:text/html,<script>alert(1)</script>">x</a>',
+        '<a href="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==">x</a>',
+        '<a href="&#106;avascript:alert(1)">x</a>',
+        '<svg><a><animate attributeName="href" values="javascript:alert(1)" /><text>x</text></a></svg>',
+        '<math><mi xlink:href="javascript:alert(1)">x</mi></math>',
+    ],
+)
+def test_sanitizer_blocks_scheme_and_svg_vectors(payload):
+    from app.services.document_service import sanitize_html_fragment
+
+    out = sanitize_html_fragment(payload).lower()
+    assert "data:text/html" not in out
+    assert "javascript:" not in out
+    assert "<svg" not in out and "<math" not in out and "<animate" not in out
+
+
+def test_sanitizer_keeps_raster_data_images():
+    from app.services.document_service import sanitize_html_fragment
+
+    out = sanitize_html_fragment('<img src="data:image/png;base64,iVBORw0KGgo=" alt="x">')
+    assert 'src="data:image/png;base64,iVBORw0KGgo="' in out
+
+
+def test_convert_rejects_oversized_text(tmp_path):
+    from app.services.document_service import MAX_TEXT_CHARS
+
+    svc = DocumentService(output_dir=tmp_path)
+    with pytest.raises(DocumentProcessingException):
+        svc.convert("a" * (MAX_TEXT_CHARS + 1), "txt", "Grande")
+    assert not list(tmp_path.iterdir())
