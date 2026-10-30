@@ -85,6 +85,51 @@ def test_repo_badge_endpoint(monkeypatch):
     assert "image/svg+xml" in resp.headers["content-type"]
     assert "<svg" in resp.text
     assert "92% A+" in resp.text
+    assert resp.headers["cache-control"] == "public, max-age=3600"
+
+
+def test_repo_badge_missing_repo_returns_404_without_caching(monkeypatch):
+    from app.core.exceptions import GitHubResourceNotFoundException
+
+    async def mock_call_tool(name, args):
+        raise GitHubResourceNotFoundException("Recurso no encontrado en GitHub: /repos/owner/missing")
+
+    monkeypatch.setattr("app.api.v1.badges.call_tool", mock_call_tool)
+
+    resp = TestClient(app).get("/api/v1/badges/owner/missing.svg")
+
+    assert resp.status_code == 404
+    assert resp.headers["cache-control"] == "no-store"
+    assert "image/svg+xml" in resp.headers["content-type"]
+    assert "not found" in resp.text
+
+
+def test_repo_badge_tool_failure_returns_503_without_caching(monkeypatch):
+    from app.core.exceptions import McpToolError
+
+    async def mock_call_tool(name, args):
+        raise McpToolError("Fallo simulado en tool MCP")
+
+    monkeypatch.setattr("app.api.v1.badges.call_tool", mock_call_tool)
+
+    resp = TestClient(app).get("/api/v1/badges/owner/demo-repo.svg")
+
+    assert resp.status_code == 503
+    assert resp.headers["cache-control"] == "no-store"
+    assert "unavailable" in resp.text
+
+
+def test_dependency_audit_api_returns_404_for_missing_repo(monkeypatch):
+    from app.core.exceptions import GitHubResourceNotFoundException
+
+    async def mock_call_tool(name, args):
+        raise GitHubResourceNotFoundException("Recurso no encontrado en GitHub: /repos/ghost/missing")
+
+    monkeypatch.setattr("app.api.v1.github.call_tool", mock_call_tool)
+
+    resp = TestClient(app).get("/api/v1/github/repo/ghost/missing/dependencies")
+
+    assert resp.status_code == 404
 
 
 def test_agent_chat_compare_and_dependencies(monkeypatch):

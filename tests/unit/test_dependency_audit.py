@@ -144,3 +144,41 @@ tokio = "1.0"
     assert result.total_dependencies == 5
     assert result.pinned_count == 2
     assert result.unpinned_count == 3
+
+
+def test_dependency_audit_cargo_dotted_and_inline_tables():
+    manifests = {
+        "Cargo.toml": """
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+serde = { version = "=1.0.104", features = ["derive"] }
+anyhow = "1"
+
+[dependencies.tokio]
+version = "1.0"
+features = ["full"]
+
+[dev-dependencies]
+criterion = "0.5"
+"""
+    }
+    result = AuditService.audit_dependencies("owner", "repo", manifests)
+    by_name = {d.name: d for d in result.dependencies}
+
+    # `[dependencies.tokio]` es la dependencia tokio: ni "version"/"features" como paquetes
+    # ni las dev-dependencies, que nunca se han contado.
+    assert set(by_name) == {"serde", "anyhow", "tokio"}
+    assert by_name["tokio"].specifier == "1.0" and by_name["tokio"].is_pinned is False
+    assert by_name["serde"].specifier == "=1.0.104" and by_name["serde"].is_pinned is True
+    assert by_name["anyhow"].is_pinned is False
+    assert result.total_dependencies == 3
+    assert result.pinned_count == 1
+
+
+def test_dependency_audit_cargo_invalid_toml_does_not_crash():
+    result = AuditService.audit_dependencies("owner", "repo", {"Cargo.toml": "[dependencies\nserde = "})
+    assert result.total_dependencies == 0
+    assert result.manifests_found == ["Cargo.toml"]

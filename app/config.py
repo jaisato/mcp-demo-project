@@ -35,6 +35,11 @@ class Settings(BaseSettings):
 
     # MCP
     MCP_SERVER_CMD: str = os.getenv("MCP_SERVER_CMD", "python -m app.mcp.server")
+    # Tiempo maximo para que el subproceso MCP responda al initialize; sin el, un servidor
+    # que no responde dejaba colgados todos los endpoints MCP.
+    MCP_INIT_TIMEOUT_SECONDS: float = 30.0
+    # Tiempo maximo de espera de la respuesta a cada peticion MCP (read_timeout_seconds de ClientSession).
+    MCP_READ_TIMEOUT_SECONDS: float = 120.0
 
     # Observability
     LOG_LEVEL: str = "INFO"

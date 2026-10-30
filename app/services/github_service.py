@@ -345,6 +345,11 @@ class GitHubService:
 
     async def get_dependency_manifests(self, owner: str, repo: str) -> dict[str, str]:
         owner, repo = self.validate_owner(owner), self.validate_repo(repo)
+        # get_file_content convierte el 404 de cada manifiesto en "no existe", asi que un
+        # repositorio inexistente o privado parecia un repo sin manifiestos (200 con
+        # NO_MANIFEST_FOUND). El overview propaga GitHubResourceNotFoundException (404) y
+        # ademas va a cache, por lo que no cuesta una peticion extra en la auditoria completa.
+        await self.get_repo_overview(owner, repo)
         candidates = [
             "requirements.txt",
             "pyproject.toml",

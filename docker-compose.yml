@@ -18,7 +18,13 @@ services:
     restart: unless-stopped
 
   app:
-    build: .
+    build:
+      context: .
+      args:
+        # Mismo uid/gid que el usuario del host para poder escribir en ./data/outputs
+        APP_UID: "${APP_UID:-1000}"
+        APP_GID: "${APP_GID:-1000}"
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
     container_name: mcp-agent-demo-api
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/mcp_demo
