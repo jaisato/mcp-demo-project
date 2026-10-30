@@ -93,11 +93,14 @@ async def _execute_repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
     activity = await github_service.get_repo_activity(owner, repo)
     tech_stack = await github_service.get_tech_stack(owner, repo)
 
-    actual_open_issues = max(0, overview.open_issues - activity.open_pull_requests_count)
-    overview.open_issues = actual_open_issues
+    # calculate_health ya descuenta los PR abiertos de open_issues (GitHub los incluye en
+    # open_issues_count); restarlos tambien aqui hacia que repo_health_audit y
+    # compare_repositories dieran health_score distinto para el mismo repositorio.
     score, grade, breakdown, risks = audit_service.calculate_health(overview, activity, tech_stack)
+    # La salida y el resumen siguen mostrando los issues sin contar PRs.
+    actual_open_issues = max(0, overview.open_issues - activity.open_pull_requests_count)
     summary = audit_service.generate_executive_summary(
-        overview=overview,
+        overview=overview.model_copy(update={"open_issues": actual_open_issues}),
         activity=activity,
         score=score,
         grade=grade,

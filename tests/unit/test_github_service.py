@@ -309,3 +309,52 @@ async def test_get_tech_stack_handles_empty_repo_conflict():
     assert stack == []
 
 
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_dependency_manifests_raises_not_found_for_missing_repo():
+    svc = GitHubService(base_url="https://api.github.com")
+    respx.get("https://api.github.com/repos/ghost/missing").mock(
+        return_value=httpx.Response(404, json={"message": "Not Found"})
+    )
+    contents = respx.get(url__regex=r"https://api\.github\.com/repos/ghost/missing/contents/.*").mock(
+        return_value=httpx.Response(404, json={"message": "Not Found"})
+    )
+
+    with pytest.raises(GitHubResourceNotFoundException):
+        await svc.get_dependency_manifests("ghost", "missing")
+
+    assert not contents.called, "si el repo no existe no se consultan los manifiestos"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_dependency_manifests_treats_missing_files_as_absent_when_repo_exists():
+    import base64
+
+    svc = GitHubService(base_url="https://api.github.com")
+    respx.get("https://api.github.com/repos/octocat/Hello-World").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "owner": {"login": "octocat"},
+                "name": "Hello-World",
+                "full_name": "octocat/Hello-World",
+                "html_url": "https://github.com/octocat/Hello-World",
+            },
+        )
+    )
+    respx.get("https://api.github.com/repos/octocat/Hello-World/contents/requirements.txt").mock(
+        return_value=httpx.Response(
+            200,
+            json={"encoding": "base64", "content": base64.b64encode(b"fastapi==0.115.0\n").decode()},
+        )
+    )
+    respx.get(url__regex=r"https://api\.github\.com/repos/octocat/Hello-World/contents/.*").mock(
+        return_value=httpx.Response(404, json={"message": "Not Found"})
+    )
+
+    manifests = await svc.get_dependency_manifests("octocat", "Hello-World")
+
+    assert manifests == {"requirements.txt": "fastapi==0.115.0\n"}

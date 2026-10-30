@@ -6,9 +6,12 @@ import logging
 import os
 import shlex
 import sys
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
+from anyio import BrokenResourceError, ClosedResourceError
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -25,6 +28,12 @@ from app.core.exceptions import (
 
 logger = logging.getLogger(__name__)
 
+# Errores de transporte que indican que el subproceso MCP ha muerto o ha cerrado sus pipes:
+# la sesion compartida ya no sirve y hay que reiniciarla.
+_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (ClosedResourceError, BrokenResourceError)
+
+SessionFactory = Callable[[], AbstractAsyncContextManager[ClientSession]]
+
 
 def _server_params() -> StdioServerParameters:
     cmd = settings.MCP_SERVER_CMD
@@ -35,16 +44,103 @@ def _server_params() -> StdioServerParameters:
     return StdioServerParameters(command=parts[0], args=parts[1:], env=env)
 
 
+def _describe(exc: BaseException) -> str:
+    """Tipo y mensaje de la excepcion; los errores de transporte de anyio no llevan texto."""
+    text = str(exc).strip()
+    name = type(exc).__name__
+    return f"{name}: {text}" if text else name
+
+
+@asynccontextmanager
+async def _stdio_session() -> AsyncIterator[ClientSession]:
+    """Arranca el subproceso MCP y abre la sesion; cada peticion queda acotada por read_timeout."""
+    read_timeout = timedelta(seconds=settings.MCP_READ_TIMEOUT_SECONDS)
+    async with (
+        stdio_client(_server_params()) as (read, write),
+        ClientSession(read, write, read_timeout_seconds=read_timeout) as session,
+    ):
+        yield session
+
+
 class _PersistentSessionManager:
     """Keeps a single stdio MCP subprocess alive inside one owner task so anyio
-    cancel scopes enter and exit in the same task while callers reuse the session."""
+    cancel scopes enter and exit in the same task while callers reuse the session.
 
-    def __init__(self) -> None:
+    - `initialize()` esta acotado por `init_timeout`: si el servidor no responde, todos los
+      llamadores en espera reciben un error claro y el subproceso se termina.
+    - El lock solo protege el estado interno; nunca se retiene mientras se espera a la sesion,
+      asi que `close()` no se bloquea aunque haya llamadores esperando en `acquire()`.
+    """
+
+    # Margen sobre init_timeout por si el runner no llegara ni a resolver `ready`.
+    _GRACE_SECONDS = 5.0
+
+    def __init__(
+        self,
+        session_factory: SessionFactory = _stdio_session,
+        *,
+        init_timeout: float | None = None,
+        close_timeout: float = 5.0,
+    ) -> None:
+        self._session_factory = session_factory
+        self._init_timeout = init_timeout
+        self._close_timeout = close_timeout
         self._task: asyncio.Task[None] | None = None
         self._ready: asyncio.Future[ClientSession] | None = None
         self._stop: asyncio.Event | None = None
         self._session: ClientSession | None = None
         self._lock = asyncio.Lock()
+
+    @property
+    def init_timeout(self) -> float:
+        if self._init_timeout is not None:
+            return self._init_timeout
+        return settings.MCP_INIT_TIMEOUT_SECONDS
+
+    @staticmethod
+    def _fail_ready(ready: asyncio.Future[ClientSession], exc: BaseException) -> None:
+        if not ready.done():
+            ready.set_exception(exc)
+
+    @staticmethod
+    def _ready_failed(ready: asyncio.Future[ClientSession]) -> bool:
+        return ready.done() and (ready.cancelled() or ready.exception() is not None)
+
+    async def _initialize_or_abort(
+        self,
+        session: ClientSession,
+        ready: asyncio.Future[ClientSession],
+        stop_event: asyncio.Event,
+    ) -> None:
+        """Espera a `initialize()` acotado por `init_timeout` y abortable con `stop_event`.
+
+        Nunca se cancela la tarea propietaria: una cancelacion impide que stdio_client
+        termine el subproceso (quedaria huerfano). Se lanza una excepcion normal para que
+        los context managers se desmonten de forma ordenada.
+        """
+        init = asyncio.ensure_future(session.initialize())
+        stopped = asyncio.ensure_future(stop_event.wait())
+        try:
+            done, _ = await asyncio.wait({init, stopped}, timeout=self.init_timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopped.cancel()
+            await asyncio.gather(stopped, return_exceptions=True)
+        if init in done:
+            init.result()
+            return
+        init.cancel()
+        await asyncio.gather(init, return_exceptions=True)
+        if stop_event.is_set():
+            exc = McpToolError("La sesion MCP se cerro antes de completar la inicializacion")
+        else:
+            exc = McpToolError(
+                f"El servidor MCP no completo la inicializacion en {self.init_timeout:g}s; "
+                "revisa MCP_SERVER_CMD y los logs del subproceso"
+            )
+        # Se resuelve `ready` antes de desmontar el subproceso para que los llamadores
+        # no esperen tambien a que termine.
+        self._fail_ready(ready, exc)
+        raise exc
 
     async def _runner(
         self,
@@ -52,18 +148,18 @@ class _PersistentSessionManager:
         stop_event: asyncio.Event,
     ) -> None:
         try:
-            async with (
-                stdio_client(_server_params()) as (read, write),
-                ClientSession(read, write) as session,
-            ):
-                await session.initialize()
+            async with self._session_factory() as session:
+                await self._initialize_or_abort(session, ready, stop_event)
                 self._session = session
                 if not ready.done():
                     ready.set_result(session)
                 await stop_event.wait()
-        except BaseException as exc:
-            if not ready.done():
-                ready.set_exception(exc)
+        except asyncio.CancelledError:
+            self._fail_ready(ready, McpToolError("La sesion MCP se cerro antes de completar la inicializacion"))
+            raise
+        except Exception as exc:
+            logger.warning("La sesion MCP ha terminado con %s", _describe(exc))
+            self._fail_ready(ready, exc)
         finally:
             self._session = None
 
@@ -71,29 +167,56 @@ class _PersistentSessionManager:
         async with self._lock:
             if self._session is not None and self._task is not None and not self._task.done():
                 return self._session
-            if (
-                self._task is None
-                or self._task.done()
-                or self._ready is None
-                or (self._ready.done() and self._ready.exception() is not None)
-            ):
+            if self._task is None or self._task.done() or self._ready is None or self._ready_failed(self._ready):
                 loop = asyncio.get_running_loop()
                 self._ready = loop.create_future()
                 self._stop = asyncio.Event()
-                self._task = loop.create_task(self._runner(self._ready, self._stop))
-            return await asyncio.shield(self._ready)
+                self._task = loop.create_task(self._runner(self._ready, self._stop), name="mcp-stdio-session")
+            ready, stop = self._ready, self._stop
+
+        # Fuera del lock: otros llamadores comparten la misma espera y `close()` puede entrar.
+        try:
+            return await asyncio.wait_for(asyncio.shield(ready), timeout=self.init_timeout + self._GRACE_SECONDS)
+        except TimeoutError:
+            stop.set()
+            exc = McpToolError(
+                f"El servidor MCP no llego a estar disponible en {self.init_timeout + self._GRACE_SECONDS:g}s"
+            )
+            self._fail_ready(ready, exc)
+            raise exc from None
 
     async def close(self) -> None:
         async with self._lock:
-            if self._stop is not None:
-                self._stop.set()
-            if self._task is not None:
-                with suppress(BaseException):
-                    await self._task
+            task, stop, ready = self._task, self._stop, self._ready
             self._task = None
             self._ready = None
             self._stop = None
             self._session = None
+        if task is None:
+            return
+        # `stop` tambien aborta un initialize en curso; el runner desmonta el subproceso de
+        # forma ordenada. Cancelar la tarea es el ultimo recurso (puede dejar el proceso huerfano).
+        if stop is not None:
+            stop.set()
+        if ready is not None:
+            self._fail_ready(ready, McpToolError("La sesion MCP se cerro antes de completar la inicializacion"))
+        if not task.done():
+            try:
+                async with asyncio.timeout(self._close_timeout):
+                    await asyncio.shield(task)
+            except TimeoutError:
+                logger.warning("La sesion MCP no termino en %.1fs al cerrarse; se cancela su tarea", self._close_timeout)
+                task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            # Si quien cancela es nuestro propio llamador, la cancelacion debe propagarse;
+            # si solo se cancelo la tarea de la sesion, el cierre ha terminado.
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+        except Exception as exc:
+            logger.warning("La sesion MCP termino con %s al cerrarse", _describe(exc))
 
 
 _manager = _PersistentSessionManager()
@@ -123,13 +246,31 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+async def _invoke_tool(name: str, arguments: dict[str, Any]) -> Any:
+    async with mcp_session() as session:
+        return await session.call_tool(name, arguments)
+
+
 async def call_tool(name: str, arguments: dict[str, Any]) -> Any:
     try:
-        async with mcp_session() as session:
-            result = await session.call_tool(name, arguments)
+        try:
+            result = await _invoke_tool(name, arguments)
+        except _TRANSPORT_ERRORS as exc:
+            # El subproceso MCP ha muerto: mcp_session ya ha reiniciado la sesion, asi que
+            # un unico reintento es transparente para el llamador.
+            logger.warning(
+                "La sesion MCP se perdio durante la tool '%s' (%s); se reinicia y se reintenta una vez",
+                name,
+                _describe(exc),
+            )
+            result = await _invoke_tool(name, arguments)
+    except McpDemoException as exc:
+        logger.error("Error invocando tool MCP '%s': %s", name, _describe(exc))
+        raise
     except Exception as exc:
-        logger.error(f"Error invocando tool MCP '{name}': {exc}")
-        raise McpToolError(f"Fallo de ejecucion en tool '{name}': {exc}")
+        detail = _describe(exc)
+        logger.error("Error invocando tool MCP '%s': %s", name, detail)
+        raise McpToolError(f"Fallo de ejecucion en tool '{name}': {detail}") from exc
 
     if result.isError:
         messages = [c.text for c in result.content if getattr(c, "text", None)]

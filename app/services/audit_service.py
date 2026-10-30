@@ -372,26 +372,23 @@ class AuditService:
             except Exception:
                 pass
 
-        # 4. Parse Cargo.toml
+        # 4. Parse Cargo.toml. Se parsea como TOML real: una tabla `[dependencies.tokio]` es la
+        # dependencia `tokio` (con `version`, `features`...), no una seccion cuyas claves sean
+        # dependencias; el parser linea a linea registraba "version" y "features" como paquetes.
         if "Cargo.toml" in manifests:
-            raw = manifests["Cargo.toml"]
-            in_deps = False
-            for line in raw.splitlines():
-                line = line.strip()
-                if line.startswith("[dependencies"):
-                    in_deps = True
-                    continue
-                elif line.startswith("[") and not line.startswith("[dependencies"):
-                    in_deps = False
-                    continue
-                if in_deps and "=" in line and not line.startswith("#"):
-                    parts = line.split("=", 1)
-                    pkg_name = parts[0].strip()
-                    spec_str = parts[1].strip().strip('"').strip("'")
-                    if "{" in spec_str:
-                        ver_match = re.search(r'version\s*=\s*["\']([^"\']+)["\']', spec_str)
-                        spec_str = ver_match.group(1).strip() if ver_match else spec_str
-                    is_pinned = bool(spec_str.startswith("=") and "*" not in spec_str)
+            try:
+                cargo = tomllib.loads(manifests["Cargo.toml"])
+            except tomllib.TOMLDecodeError:
+                cargo = {}
+            cargo_deps = cargo.get("dependencies", {})
+            if isinstance(cargo_deps, dict):
+                for pkg_name, value in cargo_deps.items():
+                    spec_str: str | None = None
+                    if isinstance(value, str):
+                        spec_str = value.strip()
+                    elif isinstance(value, dict) and value.get("version") is not None:
+                        spec_str = str(value["version"]).strip()
+                    is_pinned = bool(spec_str and spec_str.startswith("=") and "*" not in spec_str)
                     items.append(
                         DependencyItem(
                             name=pkg_name,
@@ -579,7 +576,7 @@ class AuditService:
         )
 
     @staticmethod
-    def generate_badge_svg(score: float, grade: str, label: str = "RepoLens") -> str:
+    def generate_badge_svg(score: float, grade: str, label: str = "RepoLens", value_text: str | None = None) -> str:
         color_map = {
             "A+": "#4c1",
             "A": "#4c1",
@@ -589,7 +586,7 @@ class AuditService:
             "F": "#e05d44",
         }
         color = color_map.get(grade.upper(), "#9f9f9f")
-        text_val = f"{score:.0f}% {grade}"
+        text_val = value_text if value_text is not None else f"{score:.0f}% {grade}"
 
         label_len = len(label)
         val_len = len(text_val)

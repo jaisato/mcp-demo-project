@@ -106,6 +106,12 @@ cp .env.example .env
 ```
 *(Opcional)* Si quieres consultar repositorios privados o disponer de una cuota de 5,000 peticiones/hora en GitHub, define `GITHUB_TOKEN=ghp_xxx` en `.env`.
 
+*(Opcional)* El contenedor de la API corre como usuario no privilegiado `appuser` con **uid/gid 1000:1000** (el usuario habitual del host), de modo que puede escribir los informes en el bind mount `./data/outputs` (`APP_OUTPUT_DIR=/data/outputs`); ese directorio va versionado con un `.gitkeep` para que exista en el clon con tu usuario como propietario en vez de crearlo Docker como `root`. Si tu usuario del host tiene otro uid/gid (compruébalo con `id -u` e `id -g`), expórtalo antes de construir y levantar el stack:
+```bash
+APP_UID=$(id -u) APP_GID=$(id -g) make up
+# o persistente en .env: APP_UID=1001 y APP_GID=1001 (docker compose lo lee para `build.args` y `user:`)
+```
+
 ### 3. Levantar el Stack Completo
 ```bash
 make up

@@ -29,8 +29,8 @@ data/**
 !data/**/
 !data/**/.gitkeep
 
-# Outputs and heavy artifacts
-outputs/
+# Outputs and heavy artifacts (only the top-level outputs/; data/outputs keeps its .gitkeep)
+/outputs/
 storage/
 wandb/
 *.safetensors

@@ -82,7 +82,61 @@ async def test_mcp_compare_repositories_tool(monkeypatch):
     res = await compare_repositories("ownerA/repo1", "ownerB/repo2")
     assert res["repo_a"] == "ownerA/repo1"
     assert res["repo_b"] == "ownerB/repo2"
-    assert "winner" in res
+    assert res["winner"] in {"repo_a", "repo_b", "tie"}
+    # Mismos datos en ambos lados: misma puntuacion y empate tecnico.
+    assert res["score_a"] == res["score_b"]
+    assert 0.0 <= res["score_a"] <= 100.0
+    assert res["grade_a"] == res["grade_b"]
+    assert res["winner"] == "tie"
+    assert "ownerA/repo1" in res["summary"] and "ownerB/repo2" in res["summary"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_github_dependency_audit_tool_propagates_not_found(monkeypatch):
+    from app.mcp.server import github_dependency_audit
+
+    async def mock_manifests(owner, repo):
+        raise GitHubResourceNotFoundException("Recurso no encontrado en GitHub: /repos/ghost/missing")
+
+    monkeypatch.setattr(github_service, "get_dependency_manifests", mock_manifests)
+    res = await github_dependency_audit("ghost", "missing")
+    assert res.isError is True
+    data = json.loads(res.content[0].text)
+    assert data["error_type"] == "GitHubResourceNotFoundException"
+    assert data["status_code"] == 404
+
+
+@pytest.mark.asyncio
+async def test_repo_health_audit_and_compare_repositories_share_the_same_score(monkeypatch):
+    from app.domain.github import RepoActivity, RepoOverview
+    from app.mcp.server import _execute_repo_health_audit, compare_repositories
+
+    async def mock_overview(owner, repo):
+        # GitHub cuenta los PR abiertos dentro de open_issues_count: 140 = 105 issues + 35 PRs.
+        return RepoOverview(
+            owner=owner, name=repo, full_name=f"{owner}/{repo}", stars=100, open_issues=140,
+            description="demo", license="MIT", url="https://github.com",
+        )
+
+    async def mock_activity(owner, repo):
+        return RepoActivity(recent_commits_count=5, open_pull_requests_count=35)
+
+    async def mock_stack(owner, repo):
+        return []
+
+    monkeypatch.setattr(github_service, "get_repo_overview", mock_overview)
+    monkeypatch.setattr(github_service, "get_repo_activity", mock_activity)
+    monkeypatch.setattr(github_service, "get_tech_stack", mock_stack)
+
+    audit = await _execute_repo_health_audit("owner", "repo")
+    comparison = await compare_repositories("owner/repo", "owner/repo")
+
+    assert audit["health_score"] == comparison["score_a"] == comparison["score_b"]
+    # Los PR se descuentan una sola vez: 105 issues puros (> 100) disparan el riesgo; con la
+    # resta duplicada quedaban 70 y el riesgo no aparecia.
+    assert audit["open_issues"] == 105
+    assert "HIGH_ISSUE_COUNT" in {r["code"] for r in audit["risks"]}
+    assert "105 issues abiertos" in audit["summary"]
 
 
 @pytest.mark.asyncio
