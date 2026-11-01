@@ -107,6 +107,8 @@ def test_create_audit_cleans_up_file_on_db_error(monkeypatch, tmp_path):
     )
     assert resp.status_code == 500
     assert not report_file.exists()
+    # El texto de la excepcion de BD (SQL, parametros, host) no llega al cliente.
+    assert "Doc DB failure" not in resp.text
 
 
 def test_create_audit_records_failure_metric(monkeypatch):

@@ -25,3 +25,19 @@ def test_badge_svg_colors_by_grade():
 
     svg_unknown = AuditService.generate_badge_svg(score=0.0, grade="unrated")
     assert "#9f9f9f" in svg_unknown
+
+
+def test_badge_svg_escapes_label_and_value():
+    from xml.etree import ElementTree
+
+    from app.services.audit_service import AuditService
+
+    svg = AuditService.generate_badge_svg(
+        score=50, grade='<script>alert(1)</script>', label='Repo "&" Lens', value_text=None
+    )
+    assert "<script>" not in svg
+    # Sigue siendo XML bien formado y el texto visible es el original.
+    root = ElementTree.fromstring(svg)
+    texts = [t.text for t in root.iter("{http://www.w3.org/2000/svg}text")]
+    assert 'Repo "&" Lens' in texts
+    assert "50% <script>alert(1)</script>" in texts

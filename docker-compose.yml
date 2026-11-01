@@ -1,3 +1,6 @@
+# Entorno de desarrollo: los puertos se publican solo en loopback. La API no
+# tiene autenticacion y Postgres (postgres/postgres) y Grafana (admin/admin)
+# usan credenciales de ejemplo: no deben quedar accesibles desde la LAN.
 services:
   postgres:
     image: postgres:16-alpine
@@ -7,7 +10,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: mcp_demo
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -35,8 +38,8 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_METRICS_EXPORTER: none
     ports:
-      - "8000:8000"
-      - "9100:9100"
+      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:9100:9100"
     volumes:
       - ./data/outputs:/data/outputs
       - ./app:/app/app
@@ -55,9 +58,9 @@ services:
     volumes:
       - ./otel-collector-config.yml:/etc/otel-collector-config.yml:ro
     ports:
-      - "4317:4317"
-      - "4318:4318"
-      - "8889:8889"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8889:8889"
     restart: unless-stopped
 
   prometheus:
@@ -66,7 +69,7 @@ services:
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     depends_on:
       - app
       - otel-collector
@@ -77,11 +80,11 @@ services:
     container_name: mcp-agent-demo-grafana
     environment:
       GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - prometheus
     restart: unless-stopped

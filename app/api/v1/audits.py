@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from app.domain.audit import AuditListItem, RepoComparisonResult
 from app.mcp.client import call_tool
 from app.services.audit_service import AuditService
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/audits", tags=["Audits"])
 
 
@@ -108,9 +110,12 @@ async def create_audit(
                     file_path.unlink()
                 except Exception:
                     pass
+        # El texto de la excepcion de SQLAlchemy/asyncpg lleva la sentencia SQL, sus
+        # parametros y a veces el host de la BD: va al log, no a la respuesta.
+        logger.exception("Error al persistir la auditoria de %s/%s", payload.owner, payload.repo)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al persistir auditoria o documento en base de datos: {exc}",
+            detail="Error al persistir auditoria o documento en base de datos",
         ) from exc
 
     return {

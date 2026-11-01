@@ -4,6 +4,7 @@ import json
 import re
 import tomllib
 from datetime import datetime, timezone
+from xml.sax.saxutils import escape as xml_escape
 
 from app.domain.audit import (
     DependencyAuditResult,
@@ -587,6 +588,11 @@ class AuditService:
         }
         color = color_map.get(grade.upper(), "#9f9f9f")
         text_val = value_text if value_text is not None else f"{score:.0f}% {grade}"
+        # El SVG se sirve como image/svg+xml con cache publica: un label o una nota
+        # con "<" o "&" rompia el XML o permitia inyectar marcado (script en SVG
+        # abierto directamente). Los anchos se calculan con el texto sin escapar.
+        label_xml = xml_escape(label, {'"': "&quot;"})
+        text_xml = xml_escape(text_val, {'"': "&quot;"})
 
         label_len = len(label)
         val_len = len(text_val)
@@ -596,8 +602,8 @@ class AuditService:
         x_left = w_left / 2
         x_right = w_left + (w_right / 2)
 
-        return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" role="img" aria-label="{label}: {text_val}">
-  <title>{label}: {text_val}</title>
+        return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" role="img" aria-label="{label_xml}: {text_xml}">
+  <title>{label_xml}: {text_xml}</title>
   <linearGradient id="s" x2="0" y2="100%">
     <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
     <stop offset="1" stop-opacity=".1"/>
@@ -611,10 +617,10 @@ class AuditService:
     <rect width="{total_w}" height="20" fill="url(#s)"/>
   </g>
   <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
-    <text aria-hidden="true" x="{int(x_left * 10)}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{w_left * 8 - 140}">{label}</text>
-    <text x="{int(x_left * 10)}" y="140" transform="scale(.1)" fill="#fff" textLength="{w_left * 8 - 140}">{label}</text>
-    <text aria-hidden="true" x="{int(x_right * 10)}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{w_right * 8 - 140}">{text_val}</text>
-    <text x="{int(x_right * 10)}" y="140" transform="scale(.1)" fill="#fff" textLength="{w_right * 8 - 140}">{text_val}</text>
+    <text aria-hidden="true" x="{int(x_left * 10)}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{w_left * 8 - 140}">{label_xml}</text>
+    <text x="{int(x_left * 10)}" y="140" transform="scale(.1)" fill="#fff" textLength="{w_left * 8 - 140}">{label_xml}</text>
+    <text aria-hidden="true" x="{int(x_right * 10)}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{w_right * 8 - 140}">{text_xml}</text>
+    <text x="{int(x_right * 10)}" y="140" transform="scale(.1)" fill="#fff" textLength="{w_right * 8 - 140}">{text_xml}</text>
   </g>
 </svg>"""
 
