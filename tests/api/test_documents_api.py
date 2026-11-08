@@ -83,6 +83,7 @@ def test_delete_document_fails_when_stage_fails(tmp_path, monkeypatch):
     del_resp = client.delete(f"/api/v1/documents/{doc_id}")
     assert del_resp.status_code == 500
     assert "No se pudo preparar la eliminacion del archivo fisico" in del_resp.json()["detail"]
+    assert "Access denied" not in del_resp.text
 
     # Verify document is still present in listing and file still exists
     list_resp = client.get("/api/v1/documents")
@@ -124,6 +125,8 @@ def test_delete_document_restores_file_when_db_fails(tmp_path, monkeypatch):
     del_resp = client.delete(f"/api/v1/documents/{doc_id}")
     assert del_resp.status_code == 500
     assert "Error al eliminar documento en base de datos" in del_resp.json()["detail"]
+    # El texto de la excepcion de la BD va al log, no a la respuesta.
+    assert "DB delete failed" not in del_resp.text
 
     # Crucial assertion: the file was restored and exists at test_file
     assert test_file.exists()
@@ -159,6 +162,8 @@ def test_convert_document_removes_file_when_db_fails(tmp_path, monkeypatch):
         json={"text": "Fail test", "target_format": "pdf", "title": "Fail Test"},
     )
     assert resp.status_code == 500
+    assert resp.json()["detail"] == "Error al registrar documento en base de datos"
+    assert "DB write failure" not in resp.text
     assert not test_file.exists()
 
 
