@@ -1,6 +1,7 @@
 import asyncio
 import functools
 import json
+import logging
 import os
 from typing import Any
 
@@ -14,6 +15,7 @@ from app.services.audit_service import AuditService
 from app.services.document_service import DocumentService
 from app.services.github_service import GitHubService
 
+logger = logging.getLogger(__name__)
 mcp = FastMCP("repo-lens-mcp-server")
 github_service = GitHubService()
 audit_service = AuditService()
@@ -22,8 +24,29 @@ _check_owner = GitHubService.validate_owner
 _check_repo = GitHubService.validate_repo
 
 
+def _error_result(error_type: str, status_code: int, message: str, details: dict | None = None) -> types.CallToolResult:
+    payload = json.dumps({
+        "__mcp_error__": True,
+        "error_type": error_type,
+        "status_code": status_code,
+        "message": message,
+        "details": details or {},
+    })
+    return types.CallToolResult(
+        isError=True,
+        content=[types.TextContent(type="text", text=payload)],
+    )
+
+
 def handle_mcp_errors(fn):
-    """Preserves typed McpDemoException instances across the MCP boundary as structured CallToolResult."""
+    """Preserves typed McpDemoException instances across the MCP boundary as structured CallToolResult.
+
+    A ValueError still propagates as before: it is how the identifier checks reject
+    input, and FastMCP's text for it is what the client maps to a 400. Any other
+    exception becomes a generic 500: FastMCP would otherwise send str(exc) to the
+    client, and an OSError or a database error carries server paths or SQL that the
+    API then relayed in its 502 detail.
+    """
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
         try:
@@ -32,17 +55,12 @@ def handle_mcp_errors(fn):
                 return result
             return result
         except McpDemoException as exc:
-            payload = json.dumps({
-                "__mcp_error__": True,
-                "error_type": exc.__class__.__name__,
-                "status_code": exc.status_code,
-                "message": exc.message,
-                "details": exc.details,
-            })
-            return types.CallToolResult(
-                isError=True,
-                content=[types.TextContent(type="text", text=payload)],
-            )
+            return _error_result(exc.__class__.__name__, exc.status_code, exc.message, exc.details)
+        except ValueError:
+            raise
+        except Exception:
+            logger.exception("La tool MCP %s ha fallado", fn.__name__)
+            return _error_result("InternalError", 500, "Error interno ejecutando la tool")
     return wrapper
 
 
@@ -141,7 +159,9 @@ async def convert_document(
     """Convierte texto/Markdown a markdown, html, pdf, docx o txt y guarda el archivo resultante."""
     out_dir = os.getenv("APP_OUTPUT_DIR") or settings.output_dir
     doc_service = DocumentService(output_dir=out_dir)
-    result = doc_service.convert(text=text, target_format=target_format, title=title)
+    # Generar un PDF o DOCX es CPU y disco: en el bucle de eventos paraba este
+    # subproceso stdio, que comparten todas las peticiones de la API.
+    result = await asyncio.to_thread(doc_service.convert, text=text, target_format=target_format, title=title)
     return {
         "file_id": result["id"],
         "filename": result["filename"],
@@ -163,7 +183,8 @@ async def generate_audit_report(
     title = f"Informe de Auditoria - {owner}/{repo}"
     out_dir = os.getenv("APP_OUTPUT_DIR") or settings.output_dir
     doc_service = DocumentService(output_dir=out_dir)
-    doc_result = doc_service.convert(
+    doc_result = await asyncio.to_thread(
+        doc_service.convert,
         text=audit_data["summary"],
         target_format=target_format,
         title=title,

@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     # Tiempo maximo de espera de la respuesta a cada peticion MCP (read_timeout_seconds de ClientSession).
     MCP_READ_TIMEOUT_SECONDS: float = 120.0
 
+    # Documents
+    # Plazo de la conversion Markdown -> HTML (HTML y PDF), que corre en un
+    # subproceso: python-markdown es cuadratico con algunas entradas.
+    MARKDOWN_TIMEOUT_SECONDS: float = 10.0
+    # Subprocesos de conversion a la vez; el resto espera turno hasta el mismo plazo.
+    MARKDOWN_MAX_WORKERS: int = max(1, os.cpu_count() or 2)
+
     # Observability
     LOG_LEVEL: str = "INFO"
     OTEL_SERVICE_NAME: str = "mcp-agent-demo-api"

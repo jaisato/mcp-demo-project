@@ -3,10 +3,13 @@ from __future__ import annotations
 import html
 import logging
 import re
+import subprocess
+import sys
+import threading
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
-import markdown as md
 from bs4 import BeautifulSoup
 from docx import Document
 from reportlab.lib import colors
@@ -54,6 +57,57 @@ _DANGEROUS_SCHEME_RE = re.compile(
 # Tope de tamano del texto a convertir: sin el, una sola peticion (API o tool MCP)
 # podia pedir un PDF/DOCX de cientos de MB y bloquear el worker y el disco.
 MAX_TEXT_CHARS = 200_000
+
+# Extensiones de python-markdown que usan las salidas HTML y PDF.
+_MARKDOWN_EXTENSIONS = ("extra", "sane_lists", "tables")
+
+# Lo que ejecuta el subproceso de render_markdown. `-I` (modo aislado) deja fuera
+# PYTHON* y el directorio de trabajo de sys.path; stdin/stdout van en binario para
+# no depender del locale, y surrogatepass conserva cualquier str ida y vuelta.
+_MARKDOWN_WORKER = (
+    "import sys, markdown\n"
+    "text = sys.stdin.buffer.read().decode('utf-8', 'surrogatepass')\n"
+    "html = markdown.markdown(text, extensions=sys.argv[1:])\n"
+    "sys.stdout.buffer.write(html.encode('utf-8', 'surrogatepass'))\n"
+)
+_MARKDOWN_SLOTS = threading.BoundedSemaphore(max(1, settings.MARKDOWN_MAX_WORKERS))
+
+
+def render_markdown(text: str, extensions: Sequence[str] = _MARKDOWN_EXTENSIONS, *, timeout: float | None = None) -> str:
+    """``markdown.markdown(text, extensions=...)`` en un subproceso que muere al agotar el plazo.
+
+    python-markdown recorre el bloque hasta el final por cada "[" sin cerrar:
+    20 000 de ellos son ~50 s de CPU y los 200 000 caracteres que admite
+    MAX_TEXT_CHARS, horas. En el servidor MCP eso bloqueaba el unico subproceso
+    stdio que comparten todas las peticiones de la API, y un hilo no se puede
+    matar: por eso se convierte en otro proceso, con plazo.
+    """
+    limit = settings.MARKDOWN_TIMEOUT_SECONDS if timeout is None else timeout
+    if not _MARKDOWN_SLOTS.acquire(timeout=limit):
+        raise DocumentProcessingException(
+            "El conversor de documentos esta ocupado; reintentalo en unos segundos.", status_code=503
+        )
+    try:
+        # Programa fijo y sin shell; el texto del usuario solo viaja por stdin.
+        completed = subprocess.run(
+            [sys.executable, "-I", "-c", _MARKDOWN_WORKER, *extensions],
+            input=text.encode("utf-8", "surrogatepass"),
+            capture_output=True,
+            timeout=limit,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # subprocess.run ya ha matado y recogido el proceso.
+        raise DocumentProcessingException(
+            f"El Markdown es demasiado complejo: su conversion supero el limite de {limit:g} s.",
+            status_code=422,
+        ) from None
+    finally:
+        _MARKDOWN_SLOTS.release()
+    if completed.returncode != 0:
+        stderr = completed.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(f"Fallo del subproceso de Markdown: {stderr[-1] if stderr else completed.returncode}")
+    return completed.stdout.decode("utf-8", "surrogatepass")
 
 
 def sanitize_html_fragment(raw_html: str) -> str:
@@ -188,7 +242,7 @@ class DocumentService:
 
     def _generate_html(self, text: str, title: str, file_id: str) -> Path:
         path = self.output_dir / f"{file_id}.html"
-        body_html = sanitize_html_fragment(md.markdown(text.strip(), extensions=["extra", "sane_lists", "tables"]))
+        body_html = sanitize_html_fragment(render_markdown(text.strip()))
         html_content = f"""<!doctype html>
 <html lang="es">
 <head>
@@ -320,7 +374,7 @@ class DocumentService:
             HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#2563eb"), spaceAfter=14),
         ]
 
-        rendered = md.markdown(text.strip(), extensions=["extra", "sane_lists", "tables"])
+        rendered = render_markdown(text.strip())
         soup = BeautifulSoup(rendered, "html.parser")
 
         for elem in soup.find_all(["p", "h1", "h2", "h3", "ul", "ol", "li", "pre", "table"], recursive=False):

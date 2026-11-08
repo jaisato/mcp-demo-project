@@ -150,3 +150,51 @@ async def test_repo_overview_resource_validates_identifiers(monkeypatch, owner, 
     monkeypatch.setattr(github_service, "get_repo_overview", must_not_call)
     with pytest.raises(ValueError):
         await repo_overview_resource(owner, repo)
+
+
+@pytest.mark.asyncio
+async def test_mcp_convert_document_runs_off_the_event_loop(tmp_path, monkeypatch):
+    # El subproceso MCP stdio lo comparten todas las peticiones de la API: una
+    # conversion en el bucle de eventos las paraba a todas mientras durase.
+    import asyncio
+    import time
+
+    from app.services.document_service import DocumentService
+
+    def slow_convert(self, text, target_format="html", title="t"):
+        time.sleep(0.5)
+        return {"id": "x", "filename": "x.html", "format": "html", "path": str(tmp_path / "x.html"), "size_bytes": 1}
+
+    monkeypatch.setenv("APP_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(DocumentService, "convert", slow_convert)
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.01)
+            ticks += 1
+
+    task = asyncio.create_task(ticker())
+    try:
+        res = await convert_document(text="# x", target_format="html", title="t")
+    finally:
+        task.cancel()
+    assert res["filename"] == "x.html"
+    assert ticks >= 10
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_unexpected_error_is_generic(tmp_path, monkeypatch):
+    from app.services.document_service import DocumentService
+
+    def broken_convert(self, text, target_format="html", title="t"):
+        raise PermissionError("[Errno 13] Permission denied: '/app/data/outputs/secreto.pdf'")
+
+    monkeypatch.setenv("APP_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(DocumentService, "convert", broken_convert)
+    res = await convert_document(text="# x", target_format="pdf", title="t")
+    assert res.isError is True
+    data = json.loads(res.content[0].text)
+    assert data["status_code"] == 500 and data["error_type"] == "InternalError"
+    assert "/app/data" not in res.content[0].text
