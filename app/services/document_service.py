@@ -61,8 +61,10 @@ MAX_TEXT_CHARS = 200_000
 # Extensiones de python-markdown que usan las salidas HTML y PDF.
 _MARKDOWN_EXTENSIONS = ("extra", "sane_lists", "tables")
 
-# Lo que ejecuta el subproceso de render_markdown. `-I` (modo aislado) deja fuera
-# PYTHON* y el directorio de trabajo de sys.path; stdin/stdout van en binario para
+# Lo que ejecuta el subproceso de render_markdown. `-P` deja el directorio de
+# trabajo fuera de sys.path (un markdown.py suelto no puede suplantar a la libreria)
+# pero conserva PYTHONPATH y el site de usuario: el hijo ve las mismas dependencias
+# que este proceso, se instalen como se instalen. stdin/stdout van en binario para
 # no depender del locale, y surrogatepass conserva cualquier str ida y vuelta.
 _MARKDOWN_WORKER = (
     "import sys, markdown\n"
@@ -90,7 +92,7 @@ def render_markdown(text: str, extensions: Sequence[str] = _MARKDOWN_EXTENSIONS,
     try:
         # Programa fijo y sin shell; el texto del usuario solo viaja por stdin.
         completed = subprocess.run(
-            [sys.executable, "-I", "-c", _MARKDOWN_WORKER, *extensions],
+            [sys.executable, "-P", "-c", _MARKDOWN_WORKER, *extensions],
             input=text.encode("utf-8", "surrogatepass"),
             capture_output=True,
             timeout=limit,
