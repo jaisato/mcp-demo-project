@@ -358,3 +358,31 @@ async def test_get_dependency_manifests_treats_missing_files_as_absent_when_repo
     manifests = await svc.get_dependency_manifests("octocat", "Hello-World")
 
     assert manifests == {"requirements.txt": "fastapi==0.115.0\n"}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_response_cache_is_bounded_and_evicts_the_least_recent(monkeypatch):
+    # Sin tope, cada repositorio consultado dejaba sus respuestas en memoria para siempre.
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "GITHUB_CACHE_MAX_ENTRIES", 2)
+    svc = GitHubService(base_url="https://api.github.com")
+    routes = {
+        name: respx.get(f"https://api.github.com/repos/octocat/{name}").mock(
+            return_value=httpx.Response(200, json={"name": name})
+        )
+        for name in ("a", "b", "c")
+    }
+
+    await svc._request("/repos/octocat/a")
+    await svc._request("/repos/octocat/b")
+    await svc._request("/repos/octocat/a")  # acierto: "a" pasa a ser la mas reciente
+    await svc._request("/repos/octocat/c")  # desaloja "b", la menos reciente
+
+    assert len(svc._cache) == 2
+    assert routes["a"].call_count == 1
+    await svc._request("/repos/octocat/a")
+    assert routes["a"].call_count == 1  # sigue en cache
+    await svc._request("/repos/octocat/b")
+    assert routes["b"].call_count == 2  # se desalojo y se vuelve a pedir

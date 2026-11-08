@@ -5,6 +5,7 @@ import base64
 import logging
 import re
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -28,7 +29,18 @@ class GitHubService:
     def __init__(self, token: str | None = None, base_url: str | None = None):
         self.token = token or settings.GITHUB_TOKEN
         self.base_url = (base_url or settings.GITHUB_API_BASE).rstrip("/")
-        self._cache: dict[str, tuple[float, Any, str | None, dict[str, str]]] = {}  # key -> (ts, data, etag, headers)
+        # key -> (ts, data, etag, headers), del menos al mas reciente. Acotada: cada
+        # repositorio consultado dejaba aqui sus respuestas (overview, commits, PRs,
+        # contenidos...) y nada las sacaba, ni siquiera al caducar; en un proceso de
+        # larga vida, auditar repositorios distintos hacia crecer la memoria sin fin.
+        self._cache: OrderedDict[str, tuple[float, Any, str | None, dict[str, str]]] = OrderedDict()
+        self._cache_max_entries = max(1, settings.GITHUB_CACHE_MAX_ENTRIES)
+
+    def _cache_put(self, key: str, entry: tuple[float, Any, str | None, dict[str, str]]) -> None:
+        self._cache[key] = entry
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._cache_max_entries:
+            self._cache.popitem(last=False)
 
     @staticmethod
     def validate_owner(owner: str) -> str:
@@ -69,6 +81,7 @@ class GitHubService:
         if cache_key in self._cache:
             ts, cached_data, etag, cached_headers = self._cache[cache_key]
             if now - ts < settings.GITHUB_CACHE_TTL:
+                self._cache.move_to_end(cache_key)
                 return (cached_data, cached_headers) if return_headers else cached_data
             cached_etag = etag
 
@@ -82,7 +95,7 @@ class GitHubService:
 
             if response.status_code == 304 and cache_key in self._cache:
                 _, cached_data, etag, cached_headers = self._cache[cache_key]
-                self._cache[cache_key] = (now, cached_data, etag, cached_headers)
+                self._cache_put(cache_key, (now, cached_data, etag, cached_headers))
                 return (cached_data, cached_headers) if return_headers else cached_data
 
             if response.status_code == 404:
@@ -111,7 +124,7 @@ class GitHubService:
                 raise GitHubApiException("GitHub devolvio una respuesta JSON no valida") from exc
             new_etag = response.headers.get("ETag")
             resp_headers = dict(response.headers)
-            self._cache[cache_key] = (now, data, new_etag, resp_headers)
+            self._cache_put(cache_key, (now, data, new_etag, resp_headers))
             return (data, resp_headers) if return_headers else data
 
     @staticmethod

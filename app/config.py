@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     GITHUB_TOKEN: str | None = None
     GITHUB_API_BASE: str = "https://api.github.com"
     GITHUB_CACHE_TTL: int = 300  # seconds
+    # Respuestas de GitHub guardadas como maximo (LRU); las mas antiguas salen primero.
+    GITHUB_CACHE_MAX_ENTRIES: int = 512
 
     # MCP
     MCP_SERVER_CMD: str = os.getenv("MCP_SERVER_CMD", "python -m app.mcp.server")
