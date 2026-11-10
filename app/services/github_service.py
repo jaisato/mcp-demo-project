@@ -78,8 +78,12 @@ class GitHubService:
         now = time.time()
 
         cached_etag = None
+        # Copia de la entrada caducada que se revalida: mientras se espera a GitHub,
+        # otra peticion puede desalojarla de la LRU, y un 304 no trae cuerpo.
+        stale: tuple[float, Any, str | None, dict[str, str]] | None = None
         if cache_key in self._cache:
-            ts, cached_data, etag, cached_headers = self._cache[cache_key]
+            stale = self._cache[cache_key]
+            ts, cached_data, etag, cached_headers = stale
             if now - ts < settings.GITHUB_CACHE_TTL:
                 self._cache.move_to_end(cache_key)
                 return (cached_data, cached_headers) if return_headers else cached_data
@@ -93,8 +97,9 @@ class GitHubService:
             except httpx.RequestError as exc:
                 raise GitHubApiException(f"Error de conexion con GitHub API: {exc}")
 
-            if response.status_code == 304 and cache_key in self._cache:
-                _, cached_data, etag, cached_headers = self._cache[cache_key]
+            revalidated = self._cache.get(cache_key) or stale
+            if response.status_code == 304 and revalidated is not None:
+                _, cached_data, etag, cached_headers = revalidated
                 self._cache_put(cache_key, (now, cached_data, etag, cached_headers))
                 return (cached_data, cached_headers) if return_headers else cached_data
 
