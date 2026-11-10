@@ -1,6 +1,7 @@
 import asyncio
 import functools
 import json
+import logging
 import os
 from typing import Any
 
@@ -14,6 +15,7 @@ from app.services.audit_service import AuditService
 from app.services.document_service import DocumentService
 from app.services.github_service import GitHubService
 
+logger = logging.getLogger(__name__)
 mcp = FastMCP("repo-lens-mcp-server")
 github_service = GitHubService()
 audit_service = AuditService()
@@ -22,8 +24,34 @@ _check_owner = GitHubService.validate_owner
 _check_repo = GitHubService.validate_repo
 
 
+def _error_result(error_type: str, status_code: int, message: str, details: dict | None = None) -> types.CallToolResult:
+    payload = json.dumps({
+        "__mcp_error__": True,
+        "error_type": error_type,
+        "status_code": status_code,
+        "message": message,
+        "details": details or {},
+    })
+    return types.CallToolResult(
+        isError=True,
+        content=[types.TextContent(type="text", text=payload)],
+    )
+
+
 def handle_mcp_errors(fn):
-    """Preserves typed McpDemoException instances across the MCP boundary as structured CallToolResult."""
+    """Preserves typed McpDemoException instances across the MCP boundary as structured CallToolResult.
+
+    A ValueError still propagates as before: it is how the identifier checks reject
+    input, and FastMCP's text for it is what the client maps to a 400. Any other
+    exception becomes a generic 500: FastMCP would otherwise send str(exc) to the
+    client, and an OSError or a database error carries server paths or SQL that the
+    API then relayed in its 502 detail.
+
+    Every tool is registered with ``structured_output=False``: with the output schema
+    FastMCP derives from ``-> dict[...]`` it validates the error CallToolResult (which
+    has no structuredContent) against it and replaces it with "1 validation error for
+    DictModel", so the API answered 502 instead of the exception's own status code.
+    """
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
         try:
@@ -32,21 +60,16 @@ def handle_mcp_errors(fn):
                 return result
             return result
         except McpDemoException as exc:
-            payload = json.dumps({
-                "__mcp_error__": True,
-                "error_type": exc.__class__.__name__,
-                "status_code": exc.status_code,
-                "message": exc.message,
-                "details": exc.details,
-            })
-            return types.CallToolResult(
-                isError=True,
-                content=[types.TextContent(type="text", text=payload)],
-            )
+            return _error_result(exc.__class__.__name__, exc.status_code, exc.message, exc.details)
+        except ValueError:
+            raise
+        except Exception:
+            logger.exception("La tool MCP %s ha fallado", fn.__name__)
+            return _error_result("InternalError", 500, "Error interno ejecutando la tool")
     return wrapper
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
     """Devuelve metadatos completos y metricas publicas de un repositorio GitHub."""
@@ -56,7 +79,7 @@ async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
     return overview.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_user_repos(username: str, limit: int = 5) -> list[dict[str, Any]]:
     """Lista repositorios publicos de un usuario u organizacion de GitHub."""
@@ -65,7 +88,7 @@ async def github_user_repos(username: str, limit: int = 5) -> list[dict[str, Any
     return [r.model_dump() for r in repos]
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_repo_activity(owner: str, repo: str) -> dict[str, Any]:
     """Consulta la actividad reciente de commits, PRs y releases de un repositorio."""
@@ -75,7 +98,7 @@ async def github_repo_activity(owner: str, repo: str) -> dict[str, Any]:
     return activity.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_tech_stack(owner: str, repo: str) -> list[dict[str, Any]]:
     """Detecta tecnologias, gestores de paquetes, contenedores y CI/CD en el repositorio."""
@@ -124,14 +147,14 @@ async def _execute_repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
     }
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
     """Calcula el Health Score (0-100), calificacion y matriz de riesgos de un repositorio."""
     return await _execute_repo_health_audit(owner, repo)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def convert_document(
     text: str,
@@ -141,7 +164,9 @@ async def convert_document(
     """Convierte texto/Markdown a markdown, html, pdf, docx o txt y guarda el archivo resultante."""
     out_dir = os.getenv("APP_OUTPUT_DIR") or settings.output_dir
     doc_service = DocumentService(output_dir=out_dir)
-    result = doc_service.convert(text=text, target_format=target_format, title=title)
+    # Generar un PDF o DOCX es CPU y disco: en el bucle de eventos paraba este
+    # subproceso stdio, que comparten todas las peticiones de la API.
+    result = await asyncio.to_thread(doc_service.convert, text=text, target_format=target_format, title=title)
     return {
         "file_id": result["id"],
         "filename": result["filename"],
@@ -151,7 +176,7 @@ async def convert_document(
     }
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def generate_audit_report(
     owner: str,
@@ -163,7 +188,8 @@ async def generate_audit_report(
     title = f"Informe de Auditoria - {owner}/{repo}"
     out_dir = os.getenv("APP_OUTPUT_DIR") or settings.output_dir
     doc_service = DocumentService(output_dir=out_dir)
-    doc_result = doc_service.convert(
+    doc_result = await asyncio.to_thread(
+        doc_service.convert,
         text=audit_data["summary"],
         target_format=target_format,
         title=title,
@@ -187,7 +213,7 @@ def _parse_repo_identifier(spec: str) -> tuple[str, str]:
     return owner, repo
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_dependency_audit(owner: str, repo: str) -> dict[str, Any]:
     """Audita los archivos de dependencias de un repositorio (requirements.txt, package.json, etc.) y detecta riesgos de supply chain y pinning."""
@@ -198,7 +224,7 @@ async def github_dependency_audit(owner: str, repo: str) -> dict[str, Any]:
     return result.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def compare_repositories(repo_a: str, repo_b: str) -> dict[str, Any]:
     """Compara exhaustivamente dos repositorios de GitHub (formato 'owner/repo') en salud, actividad, comunidad y stack tecnologico."""

@@ -358,3 +358,70 @@ async def test_get_dependency_manifests_treats_missing_files_as_absent_when_repo
     manifests = await svc.get_dependency_manifests("octocat", "Hello-World")
 
     assert manifests == {"requirements.txt": "fastapi==0.115.0\n"}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_response_cache_is_bounded_and_evicts_the_least_recent(monkeypatch):
+    # Sin tope, cada repositorio consultado dejaba sus respuestas en memoria para siempre.
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "GITHUB_CACHE_MAX_ENTRIES", 2)
+    svc = GitHubService(base_url="https://api.github.com")
+    routes = {
+        name: respx.get(f"https://api.github.com/repos/octocat/{name}").mock(
+            return_value=httpx.Response(200, json={"name": name})
+        )
+        for name in ("a", "b", "c")
+    }
+
+    await svc._request("/repos/octocat/a")
+    await svc._request("/repos/octocat/b")
+    await svc._request("/repos/octocat/a")  # acierto: "a" pasa a ser la mas reciente
+    await svc._request("/repos/octocat/c")  # desaloja "b", la menos reciente
+
+    assert len(svc._cache) == 2
+    assert routes["a"].call_count == 1
+    await svc._request("/repos/octocat/a")
+    assert routes["a"].call_count == 1  # sigue en cache
+    await svc._request("/repos/octocat/b")
+    assert routes["b"].call_count == 2  # se desalojo y se vuelve a pedir
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_revalidation_survives_the_eviction_of_its_entry_while_in_flight(monkeypatch):
+    # Con la cache llena, una entrada caducada es la menos reciente. Si mientras se
+    # revalida (If-None-Match) otra peticion guarda una clave nueva, la LRU la
+    # desaloja; el 304 no trae cuerpo y antes acababa en "respuesta JSON no valida"
+    # (502). compare_repositories y get_dependency_manifests piden en paralelo.
+    import asyncio
+
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "GITHUB_CACHE_MAX_ENTRIES", 1)
+    svc = GitHubService(base_url="https://api.github.com")
+    respx.get("https://api.github.com/repos/octocat/a").mock(
+        return_value=httpx.Response(200, json={"name": "a"}, headers={"ETag": '"v1"'})
+    )
+    assert await svc._request("/repos/octocat/a") == {"name": "a"}
+
+    monkeypatch.setattr(settings, "GITHUB_CACHE_TTL", 0)  # la entrada de "a" ya esta caducada
+    b_stored = asyncio.Event()
+
+    async def not_modified(request: httpx.Request) -> httpx.Response:
+        assert request.headers["If-None-Match"] == '"v1"'
+        await b_stored.wait()  # la respuesta de "b" llega y se guarda antes que este 304
+        return httpx.Response(304)
+
+    respx.get("https://api.github.com/repos/octocat/a").mock(side_effect=not_modified)
+    respx.get("https://api.github.com/repos/octocat/b").mock(return_value=httpx.Response(200, json={"name": "b"}))
+
+    async def fetch_b():
+        await svc._request("/repos/octocat/b")
+        b_stored.set()
+
+    data, _ = await asyncio.gather(svc._request("/repos/octocat/a"), fetch_b())
+
+    assert data == {"name": "a"}
+    assert len(svc._cache) == 1

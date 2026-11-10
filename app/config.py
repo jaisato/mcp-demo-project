@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     GITHUB_TOKEN: str | None = None
     GITHUB_API_BASE: str = "https://api.github.com"
     GITHUB_CACHE_TTL: int = 300  # seconds
+    # Respuestas de GitHub guardadas como maximo (LRU); las mas antiguas salen primero.
+    GITHUB_CACHE_MAX_ENTRIES: int = 512
 
     # MCP
     MCP_SERVER_CMD: str = os.getenv("MCP_SERVER_CMD", "python -m app.mcp.server")
@@ -40,6 +42,13 @@ class Settings(BaseSettings):
     MCP_INIT_TIMEOUT_SECONDS: float = 30.0
     # Tiempo maximo de espera de la respuesta a cada peticion MCP (read_timeout_seconds de ClientSession).
     MCP_READ_TIMEOUT_SECONDS: float = 120.0
+
+    # Documents
+    # Plazo de la conversion Markdown -> HTML (HTML y PDF), que corre en un
+    # subproceso: python-markdown es cuadratico con algunas entradas.
+    MARKDOWN_TIMEOUT_SECONDS: float = 10.0
+    # Subprocesos de conversion a la vez; el resto espera turno hasta el mismo plazo.
+    MARKDOWN_MAX_WORKERS: int = max(1, os.cpu_count() or 2)
 
     # Observability
     LOG_LEVEL: str = "INFO"

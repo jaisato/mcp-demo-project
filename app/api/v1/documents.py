@@ -50,9 +50,12 @@ async def convert_document_endpoint(
                 file_path.unlink()
             except Exception:
                 pass
+        # Igual que en auditorias: el texto de la excepcion de SQLAlchemy/asyncpg
+        # lleva la sentencia SQL, sus parametros y a veces el host de la BD.
+        logger.exception("Error al registrar el documento %s", result.get("filename"))
         raise HTTPException(
             status_code=500,
-            detail=f"Error al registrar documento en base de datos: {exc}",
+            detail="Error al registrar documento en base de datos",
         ) from exc
 
     return {
@@ -141,9 +144,11 @@ async def delete_document(
         try:
             path.rename(staged_path)
         except OSError as exc:
+            # El texto de un OSError lleva rutas absolutas del almacenamiento.
+            logger.exception("No se pudo preparar la eliminacion de %s", path.name)
             raise HTTPException(
                 status_code=500,
-                detail=f"No se pudo preparar la eliminacion del archivo fisico del almacenamiento: {exc}",
+                detail="No se pudo preparar la eliminacion del archivo fisico del almacenamiento",
             ) from exc
 
     try:
@@ -165,25 +170,30 @@ async def delete_document(
                     path,
                     restore_exc,
                 )
+                # El nombre del fichero preparado se conserva: hace falta para
+                # recuperarlo a mano. Los textos de las excepciones van al log.
+                logger.exception("Error al eliminar el documento %s en base de datos", document_id, exc_info=exc)
                 raise HTTPException(
                     status_code=500,
                     detail=(
-                        f"Error al eliminar documento en base de datos ({exc}). "
-                        f"Ademas, fallo la restauracion del archivo desde '{staged_path.name}': {restore_exc}"
+                        "Error al eliminar documento en base de datos. "
+                        f"Ademas, fallo la restauracion del archivo desde '{staged_path.name}'"
                     ),
                 ) from restore_exc
+        logger.exception("Error al eliminar el documento %s en base de datos", document_id, exc_info=exc)
         raise HTTPException(
             status_code=500,
-            detail=f"Error al eliminar documento en base de datos: {exc}",
+            detail="Error al eliminar documento en base de datos",
         ) from exc
 
     if staged_path and staged_path.is_file():
         try:
             staged_path.unlink()
         except OSError as exc:
+            logger.exception("No se pudo borrar el fichero preparado %s", staged_path.name)
             raise HTTPException(
                 status_code=500,
-                detail=f"El registro de base de datos fue eliminado pero fallo la eliminacion del archivo fisico ({staged_path.name}): {exc}",
+                detail=f"El registro de base de datos fue eliminado pero fallo la eliminacion del archivo fisico ({staged_path.name})",
             ) from exc
 
     return {"status": "deleted", "document_id": document_id}

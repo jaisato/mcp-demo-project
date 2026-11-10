@@ -120,3 +120,43 @@ def test_convert_rejects_oversized_text(tmp_path):
     with pytest.raises(DocumentProcessingException):
         svc.convert("a" * (MAX_TEXT_CHARS + 1), "txt", "Grande")
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("fmt", ["html", "pdf"])
+def test_pathological_markdown_is_cut_off_by_the_timeout(tmp_path, monkeypatch, fmt):
+    # python-markdown recorre el bloque hasta el final por cada "[" sin cerrar:
+    # 20 000 de ellos eran ~50 s de CPU dentro del subproceso MCP compartido.
+    import time
+
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "MARKDOWN_TIMEOUT_SECONDS", 0.5)
+    svc = DocumentService(output_dir=tmp_path)
+    started = time.monotonic()
+    with pytest.raises(DocumentProcessingException) as excinfo:
+        svc.convert("[" * 20_000, fmt, "Lento")
+    assert excinfo.value.status_code == 422
+    assert time.monotonic() - started < 5
+    assert not list(tmp_path.iterdir())
+
+
+def test_render_markdown_matches_python_markdown():
+    import markdown
+
+    from app.services.document_service import render_markdown
+
+    text = "# Titulo\n\n- uno\n- *dos* ñ\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+    assert render_markdown(text) == markdown.markdown(text, extensions=["extra", "sane_lists", "tables"])
+
+
+def test_render_markdown_reports_busy_with_503(monkeypatch):
+    import threading
+
+    import app.services.document_service as docs
+
+    slots = threading.BoundedSemaphore(1)
+    slots.acquire()
+    monkeypatch.setattr(docs, "_MARKDOWN_SLOTS", slots)
+    with pytest.raises(DocumentProcessingException) as excinfo:
+        docs.render_markdown("# x", timeout=0.1)
+    assert excinfo.value.status_code == 503
