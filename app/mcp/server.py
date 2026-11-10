@@ -46,6 +46,11 @@ def handle_mcp_errors(fn):
     exception becomes a generic 500: FastMCP would otherwise send str(exc) to the
     client, and an OSError or a database error carries server paths or SQL that the
     API then relayed in its 502 detail.
+
+    Every tool is registered with ``structured_output=False``: with the output schema
+    FastMCP derives from ``-> dict[...]`` it validates the error CallToolResult (which
+    has no structuredContent) against it and replaces it with "1 validation error for
+    DictModel", so the API answered 502 instead of the exception's own status code.
     """
     @functools.wraps(fn)
     async def wrapper(*args, **kwargs):
@@ -64,7 +69,7 @@ def handle_mcp_errors(fn):
     return wrapper
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
     """Devuelve metadatos completos y metricas publicas de un repositorio GitHub."""
@@ -74,7 +79,7 @@ async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
     return overview.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_user_repos(username: str, limit: int = 5) -> list[dict[str, Any]]:
     """Lista repositorios publicos de un usuario u organizacion de GitHub."""
@@ -83,7 +88,7 @@ async def github_user_repos(username: str, limit: int = 5) -> list[dict[str, Any
     return [r.model_dump() for r in repos]
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_repo_activity(owner: str, repo: str) -> dict[str, Any]:
     """Consulta la actividad reciente de commits, PRs y releases de un repositorio."""
@@ -93,7 +98,7 @@ async def github_repo_activity(owner: str, repo: str) -> dict[str, Any]:
     return activity.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_tech_stack(owner: str, repo: str) -> list[dict[str, Any]]:
     """Detecta tecnologias, gestores de paquetes, contenedores y CI/CD en el repositorio."""
@@ -142,14 +147,14 @@ async def _execute_repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
     }
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
     """Calcula el Health Score (0-100), calificacion y matriz de riesgos de un repositorio."""
     return await _execute_repo_health_audit(owner, repo)
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def convert_document(
     text: str,
@@ -171,7 +176,7 @@ async def convert_document(
     }
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def generate_audit_report(
     owner: str,
@@ -208,7 +213,7 @@ def _parse_repo_identifier(spec: str) -> tuple[str, str]:
     return owner, repo
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def github_dependency_audit(owner: str, repo: str) -> dict[str, Any]:
     """Audita los archivos de dependencias de un repositorio (requirements.txt, package.json, etc.) y detecta riesgos de supply chain y pinning."""
@@ -219,7 +224,7 @@ async def github_dependency_audit(owner: str, repo: str) -> dict[str, Any]:
     return result.model_dump()
 
 
-@mcp.tool()
+@mcp.tool(structured_output=False)
 @handle_mcp_errors
 async def compare_repositories(repo_a: str, repo_b: str) -> dict[str, Any]:
     """Compara exhaustivamente dos repositorios de GitHub (formato 'owner/repo') en salud, actividad, comunidad y stack tecnologico."""
