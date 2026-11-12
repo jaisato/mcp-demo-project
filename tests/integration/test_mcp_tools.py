@@ -260,3 +260,19 @@ async def test_convert_document_tool_rejects_an_amplified_html_with_400(tmp_path
         assert data["error_type"] == "DocumentProcessingException" and data["status_code"] == 400
         assert "HTML generado supera el maximo" in data["message"]
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_convert_document_tool_answers_422_when_the_docx_takes_too_long(tmp_path, monkeypatch):
+    # Por el camino real (FastMCP): 47 KB de vinetas ocupaban 7 s el servidor MCP generando el DOCX.
+    from app.config import settings
+    from app.mcp.server import mcp
+
+    monkeypatch.setenv("APP_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setitem(settings.__dict__, "DOCUMENT_TIMEOUT_SECONDS", 0.5)
+    res = await mcp.call_tool("convert_document", {"text": "- a\n" * 12_000, "target_format": "docx"})
+    assert res.isError is True
+    data = json.loads(res.content[0].text)
+    assert data["error_type"] == "DocumentProcessingException" and data["status_code"] == 422
+    assert "supero el limite de 0.5 s" in data["message"]
+    assert not list(tmp_path.iterdir())

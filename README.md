@@ -211,6 +211,8 @@ curl -s -X POST http://localhost:8000/api/v1/documents/convert \
 
 El texto no puede pasar de 200 000 caracteres. Además, en las salidas `html` y `pdf` el HTML convertido no puede pasar de `MARKDOWN_MAX_HTML_CHARS` caracteres (2 000 000 por defecto, ver `.env.example`): Markdown repite entera cada definición allí donde se usa (abreviaturas `*[x]: …`, enlaces por referencia `[x]: …`) y unos KB de entrada llegaban a ser cientos de MB de salida. Se comprueba antes de construirla y la respuesta es `400`.
 
+Las salidas `docx` y `pdf` se generan en un proceso aparte con plazo, `DOCUMENT_TIMEOUT_SECONDS` (10 s por defecto), igual que la conversión de Markdown (`MARKDOWN_TIMEOUT_SECONDS`): python-docx y reportlab crecen mal con el número de párrafos, viñetas o filas, y 200 KB de viñetas ocupaban 43 s el servidor MCP. Si se agota el plazo la respuesta es `422`. Un `pdf` pasa por los dos procesos, cada uno con su plazo. Todos comparten el tope de `MARKDOWN_MAX_WORKERS` (uno por CPU por defecto); si siguen ocupados durante ese mismo plazo, `503` para reintentar más tarde.
+
 ---
 
 ## 🛠️ Comandos de Gestión (Makefile)

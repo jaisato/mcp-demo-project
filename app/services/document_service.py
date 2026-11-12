@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import re
 import subprocess
@@ -10,15 +11,9 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
-from bs4 import BeautifulSoup
-from docx import Document
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-
 from app.config import settings
 from app.core.exceptions import DocumentProcessingException
+from app.services.document_builder import INVALID_CONTENT
 
 logger = logging.getLogger(__name__)
 
@@ -100,12 +95,50 @@ if len(html) > limit:
 sys.stdout.buffer.write(html.encode('utf-8', 'surrogatepass'))
 """
 _MARKDOWN_TOO_LARGE = 3  # codigo de salida del subproceso cuando el HTML pasa del tope
-_MARKDOWN_SLOTS = threading.BoundedSemaphore(max(1, settings.MARKDOWN_MAX_WORKERS))
+
+# Lo que ejecuta el subproceso que genera un DOCX o un PDF (ver su cabecera).
+_DOCUMENT_BUILDER = Path(__file__).with_name("document_builder.py")
+
+# Subprocesos de conversion a la vez, sean de Markdown, de DOCX o de PDF.
+_WORKER_SLOTS = threading.BoundedSemaphore(max(1, settings.MARKDOWN_MAX_WORKERS))
 
 
 def _html_too_large(max_chars: int) -> DocumentProcessingException:
     # 400, como el texto que pasa de MAX_TEXT_CHARS.
     return DocumentProcessingException(f"El HTML generado supera el maximo de {max_chars} caracteres.")
+
+
+def _run_worker(
+    arguments: Sequence[str], payload: bytes, *, timeout: float, too_slow: str
+) -> subprocess.CompletedProcess[bytes]:
+    """``python -P <arguments>`` en un subproceso que muere al agotar ``timeout`` (422 con ``too_slow``).
+
+    Como mucho MARKDOWN_MAX_WORKERS a la vez; sin hueco durante ese mismo plazo, 503. `-P` deja el
+    directorio de trabajo (o el del script) fuera de sys.path.
+    """
+    if not _WORKER_SLOTS.acquire(timeout=timeout):
+        raise DocumentProcessingException(
+            "El conversor de documentos esta ocupado; reintentalo en unos segundos.", status_code=503
+        )
+    try:
+        # Programa fijo y sin shell; lo que envia el usuario solo viaja por stdin.
+        return subprocess.run(
+            [sys.executable, "-P", *arguments],
+            input=payload,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        # subprocess.run ya ha matado y recogido el proceso.
+        raise DocumentProcessingException(too_slow, status_code=422) from None
+    finally:
+        _WORKER_SLOTS.release()
+
+
+def _worker_failure(what: str, completed: subprocess.CompletedProcess[bytes]) -> RuntimeError:
+    stderr = completed.stderr.decode("utf-8", "replace").strip().splitlines()
+    return RuntimeError(f"Fallo del subproceso de {what}: {stderr[-1] if stderr else completed.returncode}")
 
 
 def render_markdown(text: str, extensions: Sequence[str] = _MARKDOWN_EXTENSIONS, *, timeout: float | None = None) -> str:
@@ -120,32 +153,16 @@ def render_markdown(text: str, extensions: Sequence[str] = _MARKDOWN_EXTENSIONS,
     """
     limit = settings.MARKDOWN_TIMEOUT_SECONDS if timeout is None else timeout
     max_chars = settings.MARKDOWN_MAX_HTML_CHARS
-    if not _MARKDOWN_SLOTS.acquire(timeout=limit):
-        raise DocumentProcessingException(
-            "El conversor de documentos esta ocupado; reintentalo en unos segundos.", status_code=503
-        )
-    try:
-        # Programa fijo y sin shell; el texto del usuario solo viaja por stdin.
-        completed = subprocess.run(
-            [sys.executable, "-P", "-c", _MARKDOWN_WORKER, str(max_chars), *extensions],
-            input=text.encode("utf-8", "surrogatepass"),
-            capture_output=True,
-            timeout=limit,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        # subprocess.run ya ha matado y recogido el proceso.
-        raise DocumentProcessingException(
-            f"El Markdown es demasiado complejo: su conversion supero el limite de {limit:g} s.",
-            status_code=422,
-        ) from None
-    finally:
-        _MARKDOWN_SLOTS.release()
+    completed = _run_worker(
+        ["-c", _MARKDOWN_WORKER, str(max_chars), *extensions],
+        text.encode("utf-8", "surrogatepass"),
+        timeout=limit,
+        too_slow=f"El Markdown es demasiado complejo: su conversion supero el limite de {limit:g} s.",
+    )
     if completed.returncode == _MARKDOWN_TOO_LARGE:
         raise _html_too_large(max_chars)
     if completed.returncode != 0:
-        stderr = completed.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise RuntimeError(f"Fallo del subproceso de Markdown: {stderr[-1] if stderr else completed.returncode}")
+        raise _worker_failure("Markdown", completed)
     return completed.stdout.decode("utf-8", "surrogatepass")
 
 
@@ -354,147 +371,40 @@ class DocumentService:
         path.write_text(content, encoding="utf-8")
         return path
 
-    def _generate_docx(self, text: str, title: str, file_id: str) -> Path:
-        path = self.output_dir / f"{file_id}.docx"
-        doc = Document()
-        doc.add_heading(title, level=1)
-        for block in text.strip().split("\n\n"):
-            clean = block.strip()
-            if not clean:
-                continue
-            if clean.startswith("### "):
-                doc.add_heading(clean[4:], level=3)
-            elif clean.startswith("## "):
-                doc.add_heading(clean[3:], level=2)
-            elif clean.startswith("# "):
-                doc.add_heading(clean[2:], level=1)
-            elif clean.startswith("- ") or clean.startswith("* "):
-                for line in clean.split("\n"):
-                    line = line.strip()
-                    if line.startswith(("- ", "* ")):
-                        doc.add_paragraph(line[2:], style="List Bullet")
-                    else:
-                        doc.add_paragraph(line)
-            else:
-                doc.add_paragraph(clean)
-        doc.save(path)
+    def _generate_isolated(self, fmt: str, content: str, title: str, file_id: str) -> Path:
+        """El DOCX o el PDF, generado por document_builder.py en un subproceso con plazo.
+
+        DocumentProcessingException 422 si agota DOCUMENT_TIMEOUT_SECONDS y 503 si no queda
+        subproceso libre durante ese plazo, como la conversion de Markdown.
+        """
+        path = self.output_dir / f"{file_id}.{fmt}"
+        limit = settings.DOCUMENT_TIMEOUT_SECONDS
+        try:
+            completed = _run_worker(
+                [str(_DOCUMENT_BUILDER), fmt, str(path)],
+                json.dumps({"content": content, "title": title}).encode(),
+                timeout=limit,
+                too_slow=(
+                    f"El documento es demasiado complejo: generar el {fmt.upper()} supero el limite de {limit:g} s."
+                ),
+            )
+            if completed.returncode == INVALID_CONTENT:
+                raise ValueError(completed.stdout.decode("utf-8", "replace"))
+            if completed.returncode != 0:
+                raise _worker_failure(fmt.upper(), completed)
+        except BaseException:
+            # El subproceso pudo morir a medio escribir.
+            path.unlink(missing_ok=True)
+            raise
         return path
+
+    def _generate_docx(self, text: str, title: str, file_id: str) -> Path:
+        return self._generate_isolated("docx", text, title, file_id)
 
     def _generate_pdf(self, text: str, title: str, file_id: str) -> Path:
-        path = self.output_dir / f"{file_id}.pdf"
-        styles = getSampleStyleSheet()
-
-        title_style = ParagraphStyle(
-            "DocTitle",
-            parent=styles["Title"],
-            fontSize=22,
-            leading=26,
-            textColor=colors.HexColor("#0f172a"),
-            alignment=0,
-            spaceAfter=12,
-        )
-        h2_style = ParagraphStyle(
-            "DocH2",
-            parent=styles["Heading2"],
-            fontSize=14,
-            leading=18,
-            textColor=colors.HexColor("#1e3a8a"),
-            spaceBefore=14,
-            spaceAfter=6,
-        )
-        body_style = ParagraphStyle(
-            "DocBody",
-            parent=styles["BodyText"],
-            fontSize=10,
-            leading=14,
-            textColor=colors.HexColor("#334155"),
-            spaceAfter=6,
-        )
-
-        story = [
-            Paragraph(html.escape(title), title_style),
-            HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#2563eb"), spaceAfter=14),
-        ]
-
-        rendered = render_markdown(text.strip())
-        soup = BeautifulSoup(rendered, "html.parser")
-
-        for elem in soup.find_all(["p", "h1", "h2", "h3", "ul", "ol", "li", "pre", "table"], recursive=False):
-            tag = elem.name
-            if tag in {"h1", "h2"}:
-                story.append(Paragraph(html.escape(elem.get_text(strip=True)), h2_style))
-            elif tag == "h3":
-                story.append(Paragraph(f"<b>{html.escape(elem.get_text(strip=True))}</b>", body_style))
-            elif tag in {"ul", "ol"}:
-
-                def _render_list(container, ordered: bool, depth: int = 0):
-                    for idx, li in enumerate(container.find_all("li", recursive=False), 1):
-                        prefix = f"{idx}. " if ordered else "• "
-                        if depth > 0:
-                            prefix = "    " * depth + ("- " if not ordered else f"{idx}. ")
-                        parts = []
-                        for child in li.children:
-                            if getattr(child, "name", None) not in {"ul", "ol"}:
-                                child_text = (
-                                    child.get_text(" ", strip=True)
-                                    if hasattr(child, "get_text")
-                                    else str(child).strip()
-                                )
-                                if child_text:
-                                    parts.append(child_text)
-                        li_text = " ".join(parts).strip()
-                        if li_text:
-                            story.append(Paragraph(f"{prefix}{html.escape(li_text)}", body_style))
-                        for sub in li.find_all(["ul", "ol"], recursive=False):
-                            _render_list(sub, ordered=(sub.name == "ol"), depth=depth + 1)
-
-                _render_list(elem, ordered=(tag == "ol"))
-                story.append(Spacer(1, 4))
-            elif tag == "li":
-                bullet_text = f"• {html.escape(elem.get_text(' ', strip=True))}"
-                story.append(Paragraph(bullet_text, body_style))
-            elif tag == "table":
-                rows = []
-                for tr in elem.find_all("tr"):
-                    row_data = [
-                        Paragraph(html.escape(td.get_text(strip=True)), body_style) for td in tr.find_all(["th", "td"])
-                    ]
-                    if row_data:
-                        rows.append(row_data)
-                if rows:
-                    t = Table(rows, colWidths=None)
-                    t.setStyle(
-                        TableStyle(
-                            [
-                                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
-                                ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#0f172a")),
-                                ("ALIGN", (0, 0), (-1, -1), "LEFT"),
-                                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                                ("TOPPADDING", (0, 0), (-1, -1), 4),
-                                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                            ]
-                        )
-                    )
-                    story.append(t)
-                    story.append(Spacer(1, 8))
-            else:
-                p_text = elem.get_text(" ", strip=True)
-                if p_text:
-                    story.append(Paragraph(html.escape(p_text), body_style))
-                story.append(Spacer(1, 4))
-
-        SimpleDocTemplate(
-            str(path),
-            pagesize=A4,
-            leftMargin=36,
-            rightMargin=36,
-            topMargin=36,
-            bottomMargin=36,
-            title=title,
-        ).build(story)
-
-        return path
+        # El Markdown se convierte aqui, en su subproceso y con su plazo y su tope; el que
+        # genera el PDF recibe ya el HTML y no lanza ningun otro proceso.
+        return self._generate_isolated("pdf", render_markdown(text.strip()), title, file_id)
 
 
 def convert_text(text: str, target_format: str, title: str, output_dir: str | Path | None = None) -> dict:
