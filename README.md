@@ -209,6 +209,8 @@ curl -s -X POST http://localhost:8000/api/v1/documents/convert \
   }' | python -m json.tool
 ```
 
+El texto no puede pasar de 200 000 caracteres. Además, en las salidas `html` y `pdf` el HTML convertido no puede pasar de `MARKDOWN_MAX_HTML_CHARS` caracteres (2 000 000 por defecto, ver `.env.example`): Markdown repite entera cada definición allí donde se usa (abreviaturas `*[x]: …`, enlaces por referencia `[x]: …`) y unos KB de entrada llegaban a ser cientos de MB de salida. Se comprueba antes de construirla y la respuesta es `400`.
+
 ---
 
 ## 🛠️ Comandos de Gestión (Makefile)

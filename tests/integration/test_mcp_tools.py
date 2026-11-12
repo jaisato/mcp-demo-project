@@ -244,3 +244,19 @@ async def test_no_tool_declares_an_output_schema():
 
     tools = await mcp.list_tools()
     assert tools and [tool.name for tool in tools if tool.outputSchema is not None] == []
+
+
+@pytest.mark.asyncio
+async def test_convert_document_tool_rejects_an_amplified_html_with_400(tmp_path, monkeypatch):
+    # Por el camino real (FastMCP): unos KB de abreviaturas ya no llegan a ser MB de HTML en el servidor MCP.
+    from app.mcp.server import mcp
+
+    monkeypatch.setenv("APP_OUTPUT_DIR", str(tmp_path))
+    text = "*[q]: " + "T" * 3_000 + "\n\n" + "q " * 1_000
+    for target_format in ("html", "pdf"):
+        res = await mcp.call_tool("convert_document", {"text": text, "target_format": target_format})
+        assert res.isError is True
+        data = json.loads(res.content[0].text)
+        assert data["error_type"] == "DocumentProcessingException" and data["status_code"] == 400
+        assert "HTML generado supera el maximo" in data["message"]
+    assert not list(tmp_path.iterdir())

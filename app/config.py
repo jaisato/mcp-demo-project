@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     MARKDOWN_TIMEOUT_SECONDS: float = 10.0
     # Subprocesos de conversion a la vez; el resto espera turno hasta el mismo plazo.
     MARKDOWN_MAX_WORKERS: int = max(1, os.cpu_count() or 2)
+    # Tope del HTML convertido (caracteres): diez veces el texto maximo. python-markdown repite entera cada
+    # definicion (abreviaturas, enlaces por referencia) alli donde se usa.
+    MARKDOWN_MAX_HTML_CHARS: int = 2_000_000
 
     # Observability
     LOG_LEVEL: str = "INFO"

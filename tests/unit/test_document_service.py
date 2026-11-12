@@ -160,3 +160,73 @@ def test_render_markdown_reports_busy_with_503(monkeypatch):
     with pytest.raises(DocumentProcessingException) as excinfo:
         docs.render_markdown("# x", timeout=0.1)
     assert excinfo.value.status_code == 503
+
+
+# python-markdown repite entera cada definicion alli donde se usa. Con abreviaturas (extension `extra`) o con
+# enlaces por referencia (Markdown basico, sin extensiones), unos KB de entrada son varios MB de HTML.
+AMPLIFIERS = {
+    "abreviaturas": "*[q]: " + "T" * 3_000 + "\n\n" + "q " * 1_000,
+    "enlaces por referencia": "[q]: http://example.com/" + "T" * 3_000 + "\n\n" + "[q], " * 1_000,
+}
+
+
+@pytest.mark.parametrize("fmt", ["html", "pdf"])
+@pytest.mark.parametrize("vector", sorted(AMPLIFIERS))
+def test_small_markdown_cannot_be_amplified_into_a_huge_html(tmp_path, vector, fmt):
+    # 66 KB de abreviaturas eran 184 MB de HTML y 585 MB de memoria dentro del subproceso MCP que comparten
+    # todas las peticiones. El tope va sobre el tamano de la salida, no sobre una lista de casos, y se aplica
+    # antes de construirla.
+    import time
+
+    text = AMPLIFIERS[vector]
+    assert len(text) < 10_000  # produciria 3 MB
+    svc = DocumentService(output_dir=tmp_path)
+    started = time.monotonic()
+    with pytest.raises(DocumentProcessingException, match=r"HTML generado supera el maximo de \d+ caracteres") as excinfo:
+        svc.convert(text, fmt, "Amplificado")
+    assert excinfo.value.status_code == 400  # como el texto demasiado largo
+    assert time.monotonic() - started < 5
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("text", ["# x", "*[q]: TTTT\n\nq q q", "[q]: http://example.com/TTTT\n\n[q] [q] [q]"])
+def test_html_limit_is_exact(monkeypatch, text):
+    import markdown
+
+    from app.config import settings
+    from app.services.document_service import render_markdown
+
+    html = markdown.markdown(text, extensions=["extra", "sane_lists", "tables"])
+    monkeypatch.setattr(settings, "MARKDOWN_MAX_HTML_CHARS", len(html))
+    assert render_markdown(text) == html  # justo el maximo se acepta
+    monkeypatch.setattr(settings, "MARKDOWN_MAX_HTML_CHARS", len(html) - 1)
+    with pytest.raises(DocumentProcessingException, match=f"maximo de {len(html) - 1} caracteres"):
+        render_markdown(text)
+
+
+def test_html_limit_also_applies_after_sanitizing(tmp_path, monkeypatch):
+    # El saneador reescribe los atributos y un apostrofo pasa a ocupar 6 caracteres: el HTML que sale de
+    # python-markdown cabia en el tope y el que se iba a guardar, no.
+    from app.config import settings
+    from app.services.document_service import render_markdown, sanitize_html_fragment
+
+    text = "*[q]: " + "'" * 50 + "\n\nq"
+    rendered = render_markdown(text)
+    assert len(rendered) < 100 < len(sanitize_html_fragment(rendered))
+    monkeypatch.setattr(settings, "MARKDOWN_MAX_HTML_CHARS", 100)
+    with pytest.raises(DocumentProcessingException, match="maximo de 100 caracteres"):
+        DocumentService(output_dir=tmp_path).convert(text, "html", "Apostrofos")
+    assert not list(tmp_path.iterdir())
+
+
+def test_real_documents_render_exactly_as_python_markdown():
+    # El tope no cambia nada de un documento normal: el README de este repositorio sale identico.
+    from pathlib import Path
+
+    import markdown
+
+    from app.services.document_service import render_markdown
+
+    text = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    assert len(text) > 5_000
+    assert render_markdown(text) == markdown.markdown(text, extensions=["extra", "sane_lists", "tables"])

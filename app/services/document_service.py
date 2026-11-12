@@ -66,13 +66,46 @@ _MARKDOWN_EXTENSIONS = ("extra", "sane_lists", "tables")
 # pero conserva PYTHONPATH y el site de usuario: el hijo ve las mismas dependencias
 # que este proceso, se instalen como se instalen. stdin/stdout van en binario para
 # no depender del locale, y surrogatepass conserva cualquier str ida y vuelta.
-_MARKDOWN_WORKER = (
-    "import sys, markdown\n"
-    "text = sys.stdin.buffer.read().decode('utf-8', 'surrogatepass')\n"
-    "html = markdown.markdown(text, extensions=sys.argv[1:])\n"
-    "sys.stdout.buffer.write(html.encode('utf-8', 'surrogatepass'))\n"
-)
+#
+# El HTML tiene un tope (MARKDOWN_MAX_HTML_CHARS) porque python-markdown repite entera cada
+# definicion alli donde se usa: con `*[q]: <titulo largo>` (abreviaturas de `extra`) o con
+# `[q]: <url larga>` (enlaces por referencia, del propio Markdown), 66 KB de entrada eran
+# 184 MB de HTML y 585 MB de memoria en el servidor MCP. Se comprueba dos veces. Con el arbol
+# ya completo y antes de serializarlo, OutputGuard suma sus textos y atributos, que es menos
+# de lo que ocupara el HTML (faltan las etiquetas y el escapado; lo que lleva un marcador
+# \x02 aun se va a sustituir y no se cuenta): si ya pasa, no se llega a construir una salida
+# de cientos de MB. Y con el HTML ya hecho, su longitud exacta.
+_MARKDOWN_WORKER = """\
+import sys, markdown
+from markdown.treeprocessors import Treeprocessor
+
+limit = int(sys.argv[1])
+marker = chr(2)
+
+class OutputGuard(Treeprocessor):
+    def run(self, root):
+        size = 0
+        for element in root.iter():
+            parts = (element.text, element.tail, *element.attrib.values())
+            size += sum(len(part) for part in parts if part and marker not in part)
+            if size > limit:
+                sys.exit(3)
+
+text = sys.stdin.buffer.read().decode('utf-8', 'surrogatepass')
+converter = markdown.Markdown(extensions=sys.argv[2:])
+converter.treeprocessors.register(OutputGuard(converter), 'output_guard', -1)
+html = converter.convert(text)
+if len(html) > limit:
+    sys.exit(3)
+sys.stdout.buffer.write(html.encode('utf-8', 'surrogatepass'))
+"""
+_MARKDOWN_TOO_LARGE = 3  # codigo de salida del subproceso cuando el HTML pasa del tope
 _MARKDOWN_SLOTS = threading.BoundedSemaphore(max(1, settings.MARKDOWN_MAX_WORKERS))
+
+
+def _html_too_large(max_chars: int) -> DocumentProcessingException:
+    # 400, como el texto que pasa de MAX_TEXT_CHARS.
+    return DocumentProcessingException(f"El HTML generado supera el maximo de {max_chars} caracteres.")
 
 
 def render_markdown(text: str, extensions: Sequence[str] = _MARKDOWN_EXTENSIONS, *, timeout: float | None = None) -> str:
@@ -82,9 +115,11 @@ def render_markdown(text: str, extensions: Sequence[str] = _MARKDOWN_EXTENSIONS,
     20 000 de ellos son ~50 s de CPU y los 200 000 caracteres que admite
     MAX_TEXT_CHARS, horas. En el servidor MCP eso bloqueaba el unico subproceso
     stdio que comparten todas las peticiones de la API, y un hilo no se puede
-    matar: por eso se convierte en otro proceso, con plazo.
+    matar: por eso se convierte en otro proceso, con plazo. DocumentProcessingException 400
+    si el HTML pasaria de MARKDOWN_MAX_HTML_CHARS.
     """
     limit = settings.MARKDOWN_TIMEOUT_SECONDS if timeout is None else timeout
+    max_chars = settings.MARKDOWN_MAX_HTML_CHARS
     if not _MARKDOWN_SLOTS.acquire(timeout=limit):
         raise DocumentProcessingException(
             "El conversor de documentos esta ocupado; reintentalo en unos segundos.", status_code=503
@@ -92,7 +127,7 @@ def render_markdown(text: str, extensions: Sequence[str] = _MARKDOWN_EXTENSIONS,
     try:
         # Programa fijo y sin shell; el texto del usuario solo viaja por stdin.
         completed = subprocess.run(
-            [sys.executable, "-P", "-c", _MARKDOWN_WORKER, *extensions],
+            [sys.executable, "-P", "-c", _MARKDOWN_WORKER, str(max_chars), *extensions],
             input=text.encode("utf-8", "surrogatepass"),
             capture_output=True,
             timeout=limit,
@@ -106,6 +141,8 @@ def render_markdown(text: str, extensions: Sequence[str] = _MARKDOWN_EXTENSIONS,
         ) from None
     finally:
         _MARKDOWN_SLOTS.release()
+    if completed.returncode == _MARKDOWN_TOO_LARGE:
+        raise _html_too_large(max_chars)
     if completed.returncode != 0:
         stderr = completed.stderr.decode("utf-8", "replace").strip().splitlines()
         raise RuntimeError(f"Fallo del subproceso de Markdown: {stderr[-1] if stderr else completed.returncode}")
@@ -245,6 +282,9 @@ class DocumentService:
     def _generate_html(self, text: str, title: str, file_id: str) -> Path:
         path = self.output_dir / f"{file_id}.html"
         body_html = sanitize_html_fragment(render_markdown(text.strip()))
+        if len(body_html) > settings.MARKDOWN_MAX_HTML_CHARS:
+            # El saneador reescribe los atributos (un apostrofo pasa a ser `&#x27;`).
+            raise _html_too_large(settings.MARKDOWN_MAX_HTML_CHARS)
         html_content = f"""<!doctype html>
 <html lang="es">
 <head>
