@@ -33,8 +33,18 @@ services:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/mcp_demo
       APP_OUTPUT_DIR: /data/outputs
       MCP_SERVER_CMD: python -m app.mcp.server
-      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
-      OTEL_SERVICE_NAME: mcp-agent-demo-api
+      # Ajustes de .env.example pasados sin valor: si estan definidos en el entorno o
+      # en .env llegan al contenedor (y al subproceso MCP stdio, que hereda os.environ);
+      # si no, mandan los valores por defecto de app/config.py.
+      GITHUB_TOKEN:
+      MCP_INIT_TIMEOUT_SECONDS:
+      MCP_READ_TIMEOUT_SECONDS:
+      MARKDOWN_TIMEOUT_SECONDS:
+      MARKDOWN_MAX_WORKERS:
+      MARKDOWN_MAX_HTML_CHARS:
+      DOCUMENT_TIMEOUT_SECONDS:
+      LOG_LEVEL:
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-mcp-agent-demo-api}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_METRICS_EXPORTER: none
     ports:

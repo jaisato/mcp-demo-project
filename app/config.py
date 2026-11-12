@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,20 +15,27 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @model_validator(mode="before")
+    @classmethod
+    def _empty_env_uses_default(cls, values: Any) -> Any:
+        """Una variable definida vacia en `.env` (p. ej. `GITHUB_TOKEN=` o `MARKDOWN_TIMEOUT_SECONDS=`)
+        usa el valor por defecto de `Settings` en vez de fallar al validar tipos numericos."""
+        if not isinstance(values, dict):
+            return values
+        fields = cls.model_fields
+        return {k: v for k, v in values.items() if v != "" or k not in fields}
+
     APP_NAME: str = "RepoLens MCP Suite"
     APP_VERSION: str = "0.2.0"
     API_V1_PREFIX: str = "/api/v1"
 
     # Database
-    DATABASE_URL: str = os.getenv(
-        "DATABASE_URL",
-        "postgresql+asyncpg://postgres:postgres@localhost:5434/mcp_demo",
-    )
+    DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5434/mcp_demo"
     DATABASE_POOL_SIZE: int = 10
     DATABASE_MAX_OVERFLOW: int = 20
 
     # Storage
-    APP_OUTPUT_DIR: Path = Path(os.getenv("APP_OUTPUT_DIR", "data/outputs"))
+    APP_OUTPUT_DIR: Path = Path("data/outputs")
 
     # GitHub
     GITHUB_TOKEN: str | None = None
@@ -36,7 +45,7 @@ class Settings(BaseSettings):
     GITHUB_CACHE_MAX_ENTRIES: int = 512
 
     # MCP
-    MCP_SERVER_CMD: str = os.getenv("MCP_SERVER_CMD", "python -m app.mcp.server")
+    MCP_SERVER_CMD: str = "python -m app.mcp.server"
     # Tiempo maximo para que el subproceso MCP responda al initialize; sin el, un servidor
     # que no responde dejaba colgados todos los endpoints MCP.
     MCP_INIT_TIMEOUT_SECONDS: float = 30.0
