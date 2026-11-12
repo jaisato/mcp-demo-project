@@ -106,6 +106,8 @@ cp .env.example .env
 ```
 *(Opcional)* Si quieres consultar repositorios privados o disponer de una cuota de 5,000 peticiones/hora en GitHub, define `GITHUB_TOKEN=ghp_xxx` en `.env`.
 
+*(Opcional)* Los plazos y límites de `.env` (`MCP_*`, `MARKDOWN_*`, `DOCUMENT_TIMEOUT_SECONDS`, `LOG_LEVEL`) llegan tal cual al contenedor de la API; los que no estén definidos, o estén vacíos, toman el valor por defecto de `app/config.py`. El ejemplo trae `MARKDOWN_MAX_WORKERS=2`: sin esa línea se usa un proceso de conversión por CPU. `DATABASE_URL` y `APP_OUTPUT_DIR` son para ejecutar fuera de Docker; dentro los fija `docker-compose.yml`.
+
 *(Opcional)* El contenedor de la API corre como usuario no privilegiado `appuser` con **uid/gid 1000:1000** (el usuario habitual del host), de modo que puede escribir los informes en el bind mount `./data/outputs` (`APP_OUTPUT_DIR=/data/outputs`); ese directorio va versionado con un `.gitkeep` para que exista en el clon con tu usuario como propietario en vez de crearlo Docker como `root`. Si tu usuario del host tiene otro uid/gid (compruébalo con `id -u` e `id -g`), expórtalo antes de construir y levantar el stack:
 ```bash
 APP_UID=$(id -u) APP_GID=$(id -g) make up

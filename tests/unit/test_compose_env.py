@@ -19,6 +19,12 @@ PASADAS_SIN_VALOR = {
     "DOCUMENT_TIMEOUT_SECONDS",
     "LOG_LEVEL",
 }
+# Documentadas en .env.example que no se pasan sin valor, con su motivo.
+EXCEPCIONES = {
+    "DATABASE_URL": "la fija Compose: dentro de su red la base de datos es postgres:5432, no localhost:5434",
+    "APP_OUTPUT_DIR": "la fija Compose: es donde monta ./data/outputs",
+    "OTEL_SERVICE_NAME": "la interpola Compose, con el nombre del servicio como valor por defecto",
+}
 
 
 def _app_environment() -> dict[str, object]:
@@ -28,14 +34,14 @@ def _app_environment() -> dict[str, object]:
     return env
 
 
-def test_every_env_example_setting_reaches_app_container():
+def test_every_env_example_setting_is_passed_without_value_or_is_an_explained_exception():
     env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
     documented = set(re.findall(r"^([A-Z][A-Z0-9_]*)=", env_example, flags=re.MULTILINE))
-    assert documented
-
-    passed = set(_app_environment())
-    missing = sorted(documented - passed)
-    assert not missing, f"docker-compose.yml no pasa al contenedor app: {missing}"
+    assert not PASADAS_SIN_VALOR & set(EXCEPCIONES)
+    assert documented == PASADAS_SIN_VALOR | set(EXCEPCIONES)
+    # Una excepcion llega igualmente al contenedor, con el valor que le da Compose.
+    env = _app_environment()
+    assert all(env.get(name) is not None for name in EXCEPCIONES)
 
 
 def test_passthrough_settings_have_no_duplicate_default_and_exist_in_settings():
