@@ -47,11 +47,15 @@ class Settings(BaseSettings):
     # Plazo de la conversion Markdown -> HTML (HTML y PDF), que corre en un
     # subproceso: python-markdown es cuadratico con algunas entradas.
     MARKDOWN_TIMEOUT_SECONDS: float = 10.0
-    # Subprocesos de conversion a la vez; el resto espera turno hasta el mismo plazo.
+    # Subprocesos de conversion a la vez (los de Markdown y los que generan DOCX y PDF
+    # comparten el tope); el resto espera turno hasta el mismo plazo.
     MARKDOWN_MAX_WORKERS: int = max(1, os.cpu_count() or 2)
     # Tope del HTML convertido (caracteres): diez veces el texto maximo. python-markdown repite entera cada
     # definicion (abreviaturas, enlaces por referencia) alli donde se usa.
     MARKDOWN_MAX_HTML_CHARS: int = 2_000_000
+    # Plazo de la generacion de un DOCX o un PDF, que tambien corre en un subproceso:
+    # python-docx y reportlab crecen mal con el numero de parrafos, vinetas o filas.
+    DOCUMENT_TIMEOUT_SECONDS: float = 10.0
 
     # Observability
     LOG_LEVEL: str = "INFO"

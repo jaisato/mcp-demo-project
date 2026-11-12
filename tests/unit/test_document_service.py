@@ -156,7 +156,7 @@ def test_render_markdown_reports_busy_with_503(monkeypatch):
 
     slots = threading.BoundedSemaphore(1)
     slots.acquire()
-    monkeypatch.setattr(docs, "_MARKDOWN_SLOTS", slots)
+    monkeypatch.setattr(docs, "_WORKER_SLOTS", slots)
     with pytest.raises(DocumentProcessingException) as excinfo:
         docs.render_markdown("# x", timeout=0.1)
     assert excinfo.value.status_code == 503
@@ -230,3 +230,121 @@ def test_real_documents_render_exactly_as_python_markdown():
     text = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
     assert len(text) > 5_000
     assert render_markdown(text) == markdown.markdown(text, extensions=["extra", "sane_lists", "tables"])
+
+
+# Entradas pequenas que piden muchos segundos de CPU: python-docx y reportlab crecen mal con el numero de
+# bloques. Con 200 KB, 50 000 vinetas eran 43 s de DOCX y una tabla de 22 000 filas, 19 s de PDF.
+SLOW_DOCUMENTS = {
+    "docx, 12 000 vinetas": ("docx", "- a\n" * 12_000),
+    "docx, 40 000 parrafos": ("docx", "a\n\n" * 40_000),
+    "pdf, tabla de 10 000 filas": ("pdf", "|a|b|c|\n|-|-|-|\n" + "|1|2|3|\n" * 10_000),
+}
+
+
+def _record_processes(monkeypatch) -> list:
+    """Los procesos que lance ``subprocess`` durante el test, para comprobar como acabaron."""
+    import subprocess
+
+    spawned = []
+
+    class Recorded(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            spawned.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", Recorded)
+    return spawned
+
+
+@pytest.mark.parametrize("case", sorted(SLOW_DOCUMENTS))
+def test_slow_docx_and_pdf_generation_is_cut_off_by_the_timeout(tmp_path, monkeypatch, case):
+    # Sin plazo, cada una de estas ocupaba entre 6 y 10 s el servidor MCP (y con 200 KB, hasta 43 s). Ahora
+    # el DOCX y el PDF se generan en un proceso que muere al agotar DOCUMENT_TIMEOUT_SECONDS.
+    import os
+    import signal
+    import time
+
+    from app.config import settings
+
+    fmt, text = SLOW_DOCUMENTS[case]
+    assert len(text) < 200_000
+    # En __dict__ y no con setattr: asi el test tambien corre (y tarda) contra el codigo sin plazo.
+    monkeypatch.setitem(settings.__dict__, "DOCUMENT_TIMEOUT_SECONDS", 0.5)
+    spawned = _record_processes(monkeypatch)
+    started = time.monotonic()
+    with pytest.raises(DocumentProcessingException, match="supero el limite de 0.5 s") as excinfo:
+        DocumentService(output_dir=tmp_path).convert(text, fmt, "Lento")
+    assert excinfo.value.status_code == 422  # como el Markdown que agota su plazo
+    assert time.monotonic() - started < 5
+    # El plazo mato al proceso (SIGKILL) y ya esta recogido: no queda ningun hijo vivo ni fichero a medias.
+    assert spawned[-1].returncode == -signal.SIGKILL
+    assert all(process.returncode is not None for process in spawned)
+    with pytest.raises(ProcessLookupError):
+        os.kill(spawned[-1].pid, 0)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("fmt", ["docx", "pdf"])
+def test_docx_and_pdf_wait_for_a_free_worker_and_then_answer_503(tmp_path, monkeypatch, fmt):
+    import threading
+
+    import app.services.document_service as docs
+    from app.config import settings
+
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(docs, "_WORKER_SLOTS", slots, raising=False)
+    monkeypatch.setitem(settings.__dict__, "DOCUMENT_TIMEOUT_SECONDS", 0.1)
+    svc = DocumentService(output_dir=tmp_path)
+    rendered = docs.render_markdown("# x") if fmt == "pdf" else None  # el Markdown del PDF si encuentra hueco
+    slots.acquire()
+    monkeypatch.setattr(docs, "render_markdown", lambda _text: rendered)
+    with pytest.raises(DocumentProcessingException) as excinfo:
+        svc.convert("# x", fmt, "Ocupado")
+    assert excinfo.value.status_code == 503
+    assert not list(tmp_path.iterdir())
+
+
+def test_docx_and_pdf_from_the_worker_are_the_same_as_built_in_process(tmp_path):
+    # Generarlos en otro proceso no cambia el documento: mismos parrafos y estilos, mismo texto y paginas.
+    from pathlib import Path
+
+    from docx import Document
+
+    from app.services import document_builder
+    from app.services.document_service import render_markdown
+
+    text = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    svc = DocumentService(output_dir=tmp_path)
+
+    isolated = Document(svc.convert(text, "docx", "Paridad")["path"])
+    document_builder.build_docx(text, "Paridad", tmp_path / "local.docx")
+    local = Document(str(tmp_path / "local.docx"))
+    assert len(local.paragraphs) > 50
+    assert [(p.text, p.style.name) for p in isolated.paragraphs] == [(p.text, p.style.name) for p in local.paragraphs]
+
+    isolated_pdf = PdfReader(svc.convert(text, "pdf", "Paridad")["path"])
+    document_builder.build_pdf(render_markdown(text.strip()), "Paridad", tmp_path / "local.pdf")
+    local_pdf = PdfReader(str(tmp_path / "local.pdf"))
+    assert len(isolated_pdf.pages) == len(local_pdf.pages) > 1
+    assert [page.extract_text() for page in isolated_pdf.pages] == [page.extract_text() for page in local_pdf.pages]
+
+
+def test_a_document_left_half_written_by_its_process_is_removed(tmp_path, monkeypatch):
+    # El proceso puede morir, o agotar su plazo, con el fichero a medio escribir.
+    import app.services.document_service as docs
+
+    broken = tmp_path / "broken_builder.py"
+    broken.write_text("import pathlib, sys\npathlib.Path(sys.argv[2]).write_bytes(b'a medias')\nsys.exit('roto')\n")
+    out = tmp_path / "out"
+    monkeypatch.setattr(docs, "_DOCUMENT_BUILDER", broken)
+    with pytest.raises(RuntimeError, match="Fallo del subproceso de DOCX: roto"):
+        DocumentService(output_dir=out).convert("# x", "docx", "A medias")
+    assert not list(out.iterdir())
+
+
+def test_docx_content_that_the_format_cannot_hold_is_still_a_value_error(tmp_path):
+    # python-docx no admite caracteres de control. Su ValueError sigue llegando como tal desde el proceso que
+    # genera el DOCX (la tool lo deja pasar con su texto), y no queda el fichero a medias.
+    with pytest.raises(ValueError, match="XML compatible"):
+        DocumentService(output_dir=tmp_path).convert("uno\x0bdos", "docx", "Control")
+    assert not list(tmp_path.iterdir())
