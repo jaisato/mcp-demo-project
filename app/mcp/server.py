@@ -38,6 +38,18 @@ def _error_result(error_type: str, status_code: int, message: str, details: dict
     )
 
 
+def _json_list(items: list[dict[str, Any]]) -> str:
+    """La lista entera como un unico texto JSON, que el cliente convierte de vuelta en lista.
+
+    FastMCP 1.x convierte una lista devuelta por una tool en un bloque de texto por
+    elemento, y ``call_tool`` (app/mcp/client.py) solo interpreta el primer bloque: la
+    API recibia el primer repositorio o la primera tecnologia como un dict (500 en los
+    endpoints con ``response_model=list[...]``, y el agente contaba sus claves como si
+    fueran repositorios). Una lista de un solo elemento ni siquiera se distinguiria de un dict.
+    """
+    return json.dumps(items, ensure_ascii=False, indent=2, default=str)
+
+
 def handle_mcp_errors(fn):
     """Preserves typed McpDemoException instances across the MCP boundary as structured CallToolResult.
 
@@ -81,11 +93,11 @@ async def github_repo_info(owner: str, repo: str) -> dict[str, Any]:
 
 @mcp.tool(structured_output=False)
 @handle_mcp_errors
-async def github_user_repos(username: str, limit: int = 5) -> list[dict[str, Any]]:
+async def github_user_repos(username: str, limit: int = 5) -> str:
     """Lista repositorios publicos de un usuario u organizacion de GitHub."""
     username = _check_owner(username)
     repos = await github_service.get_user_repos(username, limit=limit)
-    return [r.model_dump() for r in repos]
+    return _json_list([r.model_dump() for r in repos])
 
 
 @mcp.tool(structured_output=False)
@@ -100,12 +112,12 @@ async def github_repo_activity(owner: str, repo: str) -> dict[str, Any]:
 
 @mcp.tool(structured_output=False)
 @handle_mcp_errors
-async def github_tech_stack(owner: str, repo: str) -> list[dict[str, Any]]:
+async def github_tech_stack(owner: str, repo: str) -> str:
     """Detecta tecnologias, gestores de paquetes, contenedores y CI/CD en el repositorio."""
     owner = _check_owner(owner)
     repo = _check_repo(repo)
     stack = await github_service.get_tech_stack(owner, repo)
-    return [s.model_dump() for s in stack]
+    return _json_list([s.model_dump() for s in stack])
 
 
 async def _execute_repo_health_audit(owner: str, repo: str) -> dict[str, Any]:
