@@ -188,8 +188,13 @@ class GitHubService:
         owner, repo = self.validate_owner(owner), self.validate_repo(repo)
         activity = RepoActivity()
 
-        # Commits bounded to recent 90-day activity window using Link header pagination
-        since_dt = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+        # Commits bounded to recent 90-day activity window using Link header pagination.
+        # La ventana empieza a medianoche UTC: con la hora exacta (microsegundos incluidos)
+        # cada llamada tenia una clave de cache distinta, asi que los commits nunca salian de
+        # la cache ni se revalidaban con ETag (una peticion mas del rate limit de GitHub en
+        # cada auditoria) y llenaban la LRU con entradas que nadie reutilizaba.
+        today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        since_dt = (today - timedelta(days=90)).isoformat()
         try:
             commits, headers = await self._request(
                 f"/repos/{owner}/{repo}/commits",

@@ -116,6 +116,31 @@ async def test_get_repo_activity_pagination_and_window():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_get_repo_activity_reuses_the_cached_commits():
+    # El parametro `since` llevaba la hora exacta: cada auditoria era una clave de cache
+    # nueva y volvia a pedir los commits a GitHub aunque la respuesta siguiera vigente.
+    svc = GitHubService(base_url="https://api.github.com")
+    commits = respx.get(url__regex=r"https://api\.github\.com/repos/octocat/repo/commits\?.*").mock(
+        return_value=httpx.Response(200, json=[{"commit": {"committer": {"date": "2026-10-01T12:00:00Z"}}}])
+    )
+    respx.get(url__regex=r"https://api\.github\.com/repos/octocat/repo/pulls\?.*").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    respx.get("https://api.github.com/repos/octocat/repo/releases/latest").mock(
+        return_value=httpx.Response(404, json={"message": "Not Found"})
+    )
+
+    first = await svc.get_repo_activity("octocat", "repo")
+    second = await svc.get_repo_activity("octocat", "repo")
+
+    assert first == second
+    assert commits.call_count == 1
+    since = commits.calls[0].request.url.params["since"]
+    assert since.endswith("T00:00:00+00:00")
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_get_repo_activity_propagates_rate_limit():
     svc = GitHubService(base_url="https://api.github.com")
     respx.get(url__regex=r"https://api\.github\.com/repos/octocat/repo/commits\?.*").mock(
