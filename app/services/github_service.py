@@ -44,13 +44,15 @@ class GitHubService:
 
     @staticmethod
     def validate_owner(owner: str) -> str:
-        if not isinstance(owner, str) or not _OWNER_RE.match(owner):
+        # fullmatch: con match, el `$` admite un "\n" final ("octocat\n" pasaba la validacion
+        # y httpx.InvalidURL acababa en un 500 en vez de un 400).
+        if not isinstance(owner, str) or not _OWNER_RE.fullmatch(owner):
             raise ValueError(f"Usuario u organizacion de GitHub no valido: {owner!r}")
         return owner
 
     @staticmethod
     def validate_repo(repo: str) -> str:
-        if not isinstance(repo, str) or not _REPO_RE.match(repo) or repo in {".", ".."}:
+        if not isinstance(repo, str) or not _REPO_RE.fullmatch(repo) or repo in {".", ".."}:
             raise ValueError(f"Repositorio de GitHub no valido: {repo!r}")
         return repo
 
