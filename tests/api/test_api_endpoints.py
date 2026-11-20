@@ -192,3 +192,13 @@ def test_mcp_call_bounds_metric_label_for_unknown_tool(monkeypatch):
 
 
 
+
+
+@pytest.mark.asyncio
+async def test_registered_mcp_tools_match_the_server():
+    # github_dependency_audit y compare_repositories faltaban: sus llamadas por
+    # /api/v1/mcp/call se median como "mcp_call_unknown".
+    from app.api.v1.mcp import REGISTERED_MCP_TOOLS
+    from app.mcp.server import mcp
+
+    assert {tool.name for tool in await mcp.list_tools()} == REGISTERED_MCP_TOOLS

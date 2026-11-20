@@ -11,13 +11,18 @@ from app.mcp.client import call_tool, list_tools
 router = APIRouter(prefix="/mcp", tags=["MCP Protocol"])
 
 
+# Tools del servidor MCP con etiqueta propia en las metricas; cualquier otro nombre
+# cuenta como "mcp_call_unknown" para acotar la cardinalidad. Debe coincidir con las
+# tools de app/mcp/server.py (lo comprueba un test).
 REGISTERED_MCP_TOOLS: frozenset[str] = frozenset(
     {
         "github_repo_info",
         "github_user_repos",
         "github_repo_activity",
         "github_tech_stack",
+        "github_dependency_audit",
         "repo_health_audit",
+        "compare_repositories",
         "convert_document",
         "generate_audit_report",
     }

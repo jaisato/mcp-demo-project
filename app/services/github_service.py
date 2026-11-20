@@ -44,13 +44,15 @@ class GitHubService:
 
     @staticmethod
     def validate_owner(owner: str) -> str:
-        if not isinstance(owner, str) or not _OWNER_RE.match(owner):
+        # fullmatch: con match, el `$` admite un "\n" final ("octocat\n" pasaba la validacion
+        # y httpx.InvalidURL acababa en un 500 en vez de un 400).
+        if not isinstance(owner, str) or not _OWNER_RE.fullmatch(owner):
             raise ValueError(f"Usuario u organizacion de GitHub no valido: {owner!r}")
         return owner
 
     @staticmethod
     def validate_repo(repo: str) -> str:
-        if not isinstance(repo, str) or not _REPO_RE.match(repo) or repo in {".", ".."}:
+        if not isinstance(repo, str) or not _REPO_RE.fullmatch(repo) or repo in {".", ".."}:
             raise ValueError(f"Repositorio de GitHub no valido: {repo!r}")
         return repo
 
@@ -186,8 +188,13 @@ class GitHubService:
         owner, repo = self.validate_owner(owner), self.validate_repo(repo)
         activity = RepoActivity()
 
-        # Commits bounded to recent 90-day activity window using Link header pagination
-        since_dt = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+        # Commits bounded to recent 90-day activity window using Link header pagination.
+        # La ventana empieza a medianoche UTC: con la hora exacta (microsegundos incluidos)
+        # cada llamada tenia una clave de cache distinta, asi que los commits nunca salian de
+        # la cache ni se revalidaban con ETag (una peticion mas del rate limit de GitHub en
+        # cada auditoria) y llenaban la LRU con entradas que nadie reutilizaba.
+        today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        since_dt = (today - timedelta(days=90)).isoformat()
         try:
             commits, headers = await self._request(
                 f"/repos/{owner}/{repo}/commits",
