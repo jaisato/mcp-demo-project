@@ -123,14 +123,19 @@ def test_convert_rejects_oversized_text(tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["html", "pdf"])
-def test_pathological_markdown_is_cut_off_by_the_timeout(tmp_path, monkeypatch, fmt):
-    # python-markdown recorre el bloque hasta el final por cada "[" sin cerrar:
-    # 20 000 de ellos eran ~50 s de CPU dentro del subproceso MCP compartido.
+def test_slow_markdown_conversion_is_cut_off_by_the_timeout(tmp_path, monkeypatch, fmt):
+    # Lo que acota una conversion lenta es el plazo del subproceso, no la version de python-markdown.
+    # Antes de la 3.11.4, 20 000 "[" sin cerrar eran ~40 s de CPU, y con ella 0,06 s: con esa entrada
+    # la prueba pasaba o fallaba segun la version instalada, y la siguiente ruta cuadratica sera otra.
+    # Por eso el subproceso se sustituye por uno que no termina nunca: el plazo, la muerte del proceso,
+    # el 422 y que no quede ningun fichero son lo que se comprueba, con cualquier version de la libreria.
     import time
 
+    import app.services.document_service as docs
     from app.config import settings
 
     monkeypatch.setattr(settings, "MARKDOWN_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(docs, "_MARKDOWN_WORKER", "import time\ntime.sleep(60)\n")
     svc = DocumentService(output_dir=tmp_path)
     started = time.monotonic()
     with pytest.raises(DocumentProcessingException) as excinfo:

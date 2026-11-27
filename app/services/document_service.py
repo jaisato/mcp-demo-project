@@ -144,12 +144,13 @@ def _worker_failure(what: str, completed: subprocess.CompletedProcess[bytes]) ->
 def render_markdown(text: str, extensions: Sequence[str] = _MARKDOWN_EXTENSIONS, *, timeout: float | None = None) -> str:
     """``markdown.markdown(text, extensions=...)`` en un subproceso que muere al agotar el plazo.
 
-    python-markdown recorre el bloque hasta el final por cada "[" sin cerrar:
-    20 000 de ellos son ~50 s de CPU y los 200 000 caracteres que admite
-    MAX_TEXT_CHARS, horas. En el servidor MCP eso bloqueaba el unico subproceso
-    stdio que comparten todas las peticiones de la API, y un hilo no se puede
-    matar: por eso se convierte en otro proceso, con plazo. DocumentProcessingException 400
-    si el HTML pasaria de MARKDOWN_MAX_HTML_CHARS.
+    Antes de la 3.11.4, python-markdown recorria el bloque hasta el final por cada
+    "[" sin cerrar: 20 000 de ellos eran ~40 s de CPU y los 200 000 caracteres que
+    admite MAX_TEXT_CHARS, horas. Esa version corrige ese caso y otros cuadraticos,
+    pero nada garantiza que no quede ninguno, y en el servidor MCP una conversion
+    lenta bloqueaba el unico subproceso stdio que comparten todas las peticiones de
+    la API; un hilo no se puede matar: por eso se convierte en otro proceso, con
+    plazo. DocumentProcessingException 400 si el HTML pasaria de MARKDOWN_MAX_HTML_CHARS.
     """
     limit = settings.MARKDOWN_TIMEOUT_SECONDS if timeout is None else timeout
     max_chars = settings.MARKDOWN_MAX_HTML_CHARS
