@@ -14,11 +14,58 @@ def test_health_endpoint():
     assert "RepoLens" in data["app"]
 
 
-def test_cors_no_refleja_origen_con_credenciales():
+def test_cors_sin_origenes_configurados_no_abre_la_api_a_otras_webs():
+    # La API no tiene autenticacion y llama a GitHub con el GITHUB_TOKEN del servidor:
+    # con CORS abierto, cualquier web abierta en el navegador de quien la ejecuta podia
+    # pasar el preflight de un POST JSON y leer la respuesta (repositorios privados
+    # incluidos). Por defecto no se envia ninguna cabecera CORS.
     client = TestClient(app)
     resp = client.get("/health", headers={"Origin": "https://evil.example", "Cookie": "s=1"})
-    assert resp.headers.get("access-control-allow-origin") == "*"
+    assert resp.status_code == 200
+    assert "access-control-allow-origin" not in resp.headers
     assert "access-control-allow-credentials" not in resp.headers
+
+    preflight = client.options(
+        "/api/v1/github/repo",
+        headers={
+            "Origin": "https://evil.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert "access-control-allow-origin" not in preflight.headers
+
+
+def test_cors_solo_para_los_origenes_configurados_y_sin_credenciales():
+    from fastapi import FastAPI
+
+    from app.main import configure_cors
+
+    test_app = FastAPI()
+
+    @test_app.get("/ping")
+    async def ping():
+        return {"ok": True}
+
+    configure_cors(test_app, ["https://panel.example"])
+    client = TestClient(test_app)
+
+    allowed = client.get("/ping", headers={"Origin": "https://panel.example", "Cookie": "s=1"})
+    assert allowed.headers.get("access-control-allow-origin") == "https://panel.example"
+    assert "access-control-allow-credentials" not in allowed.headers
+
+    other = client.get("/ping", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in other.headers
+
+
+def test_cors_allowed_origins_se_lee_separado_por_comas(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", " https://a.example, https://b.example ,, ")
+    assert Settings(_env_file=None).cors_allowed_origins == ["https://a.example", "https://b.example"]
+
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "")
+    assert Settings(_env_file=None).cors_allowed_origins == []
 
 
 def test_mcp_server_legacy_es_el_mismo_modulo():
