@@ -118,11 +118,17 @@ class ChatRepository:
         return msg
 
     async def get_messages(self, session_id: str, limit: int = 20) -> list[ChatMessageModel]:
+        """Los ultimos ``limit`` mensajes de la sesion, del mas antiguo al mas reciente.
+
+        Se eligen por orden descendente y se devuelven al reves: con orden ascendente y LIMIT
+        salian los primeros, y una vez pasado el limite el historial no mostraba ningun
+        mensaje nuevo.
+        """
         query = (
             select(ChatMessageModel)
             .where(ChatMessageModel.session_id == session_id)
-            .order_by(ChatMessageModel.created_at.asc())
+            .order_by(ChatMessageModel.created_at.desc())
             .limit(limit)
         )
         result = await self.session.execute(query)
-        return list(result.scalars().all())
+        return list(reversed(result.scalars().all()))
