@@ -26,6 +26,28 @@ def test_convert_pdf(tmp_path):
     assert "Contenido de prueba en PDF" in extracted
 
 
+def test_pdf_keeps_every_markdown_block(tmp_path):
+    # El PDF solo recorria p, h1-h3, listas, pre y tablas: un h4-h6, una cita, una lista de
+    # definiciones, las notas al pie o un bloque HTML desaparecian del documento sin aviso.
+    text = (
+        "# Titulo\n\n"
+        "#### Cuarto nivel CUARTONIVEL\n\n"
+        "###### Sexto nivel SEXTONIVEL\n\n"
+        "> Una cita CITADA.\n\n"
+        "Termino TERMINODL\n:   Definicion DEFINIDA.\n\n"
+        "Texto con nota[^1].\n\n"
+        "[^1]: Nota al pie NOTAPIE.\n\n"
+        "<div>Bloque HTML BLOQUEDIV</div>\n\n"
+        "<script>alert('NOEJECUTAR')</script>\n"
+    )
+    res = DocumentService(output_dir=tmp_path).convert(text, "pdf", "Bloques")
+    extracted = "\n".join(page.extract_text() for page in PdfReader(res["path"]).pages)
+    for word in ("CUARTONIVEL", "SEXTONIVEL", "CITADA", "TERMINODL", "DEFINIDA", "NOTAPIE", "BLOQUEDIV"):
+        assert word in extracted, word
+    # Lo que el saneador del HTML quita entero tampoco llega al PDF.
+    assert "NOEJECUTAR" not in extracted
+
+
 def test_convert_docx(tmp_path):
     from docx import Document
 

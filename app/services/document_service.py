@@ -13,16 +13,15 @@ from pathlib import Path
 
 from app.config import settings
 from app.core.exceptions import DocumentProcessingException
-from app.services.document_builder import INVALID_CONTENT
+from app.services.document_builder import DROPPED_CONTENT_TAGS, INVALID_CONTENT
 
 logger = logging.getLogger(__name__)
 
 SUPPORTED_FORMATS = {"markdown", "md", "html", "pdf", "docx", "txt"}
 
-# svg/math se eliminan enteros: admiten vectores que no pasan por atributos de URL
-# conocidos (p. ej. <animate attributeName="href" values="javascript:...">) y el
-# Markdown nunca los genera.
-_DROP_CONTENT_TAGS = {"script", "iframe", "object", "embed", "style", "svg", "math"}
+# Se eliminan enteras, con su contenido (svg/math incluidas: ver DROPPED_CONTENT_TAGS). La
+# misma lista decide que bloques no llegan al PDF, para que los dos formatos no difieran.
+_DROP_CONTENT_TAGS = DROPPED_CONTENT_TAGS
 _DROP_TAGS = _DROP_CONTENT_TAGS | {"link", "meta", "base", "form"}
 _VOID_TAGS = {
     "area",

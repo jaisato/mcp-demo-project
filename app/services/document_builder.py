@@ -14,6 +14,12 @@ import json
 import sys
 from pathlib import Path
 
+# Etiquetas que se quitan enteras, con su contenido, del HTML y del PDF: su texto no es parte del
+# documento. svg/math admiten vectores que no pasan por atributos de URL conocidos (p. ej.
+# <animate attributeName="href" values="javascript:...">) y el Markdown nunca los genera. Vive aqui,
+# y no en document_service (que la usa en su saneador), porque este modulo no importa nada de ``app``.
+DROPPED_CONTENT_TAGS = frozenset({"script", "iframe", "object", "embed", "style", "svg", "math"})
+
 
 def build_docx(text: str, title: str, path: Path) -> None:
     from docx import Document
@@ -85,11 +91,16 @@ def build_pdf(rendered: str, title: str, path: Path) -> None:
 
     soup = BeautifulSoup(rendered, "html.parser")
 
-    for elem in soup.find_all(["p", "h1", "h2", "h3", "ul", "ol", "li", "pre", "table"], recursive=False):
+    # Todos los bloques de primer nivel. Antes solo se recorrian p, h1-h3, listas, pre y tablas, y lo
+    # demas que genera el Markdown (h4-h6, citas, listas de definiciones, notas al pie, bloques HTML)
+    # desaparecia del PDF sin aviso; ahora lo que no tiene forma propia va como parrafo de texto.
+    for elem in soup.find_all(recursive=False):
         tag = elem.name
+        if tag in DROPPED_CONTENT_TAGS:
+            continue
         if tag in {"h1", "h2"}:
             story.append(Paragraph(html.escape(elem.get_text(strip=True)), h2_style))
-        elif tag == "h3":
+        elif tag in {"h3", "h4", "h5", "h6"}:
             story.append(Paragraph(f"<b>{html.escape(elem.get_text(strip=True))}</b>", body_style))
         elif tag in {"ul", "ol"}:
 
