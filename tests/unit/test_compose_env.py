@@ -18,6 +18,7 @@ PASADAS_SIN_VALOR = {
     "MARKDOWN_MAX_HTML_CHARS",
     "DOCUMENT_TIMEOUT_SECONDS",
     "LOG_LEVEL",
+    "CORS_ALLOWED_ORIGINS",
 }
 # Documentadas en .env.example que no se pasan sin valor, con su motivo.
 EXCEPCIONES = {

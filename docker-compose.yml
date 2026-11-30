@@ -44,6 +44,7 @@ services:
       MARKDOWN_MAX_HTML_CHARS:
       DOCUMENT_TIMEOUT_SECONDS:
       LOG_LEVEL:
+      CORS_ALLOWED_ORIGINS:
       OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-mcp-agent-demo-api}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_METRICS_EXPORTER: none

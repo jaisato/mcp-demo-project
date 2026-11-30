@@ -55,16 +55,30 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# La API no usa cookies ni credenciales de navegador: con origen comodin y
-# allow_credentials=True, Starlette refleja el Origin de la peticion y cualquier
-# web podria leer respuestas autenticadas por cookie. Se desactivan.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+def configure_cors(target: FastAPI, origins: list[str]) -> None:
+    """CORS solo para los origenes configurados (CORS_ALLOWED_ORIGINS); sin ninguno, nada.
+
+    Con allow_origins=["*"] cualquier web abierta en el navegador de quien ejecuta la API
+    pasaba el preflight de un POST JSON y leia la respuesta. La API no tiene autenticacion
+    y llama a GitHub con el GITHUB_TOKEN del servidor, de modo que esa web podia consultar
+    y auditar repositorios privados, leer sus manifiestos o borrar documentos, aunque los
+    puertos solo escuchen en 127.0.0.1: la peticion la hace el navegador, desde la maquina.
+
+    Sin credenciales tambien con origenes concretos: la API no usa cookies, y con
+    allow_credentials=True el navegador enviaria las del origen a cada peticion.
+    """
+    if not origins:
+        return
+    target.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+
+configure_cors(app, settings.cors_allowed_origins)
 
 
 # Exception Handlers

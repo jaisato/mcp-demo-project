@@ -71,6 +71,17 @@ class Settings(BaseSettings):
     OTEL_SERVICE_NAME: str = "mcp-agent-demo-api"
     OTEL_EXPORTER_OTLP_ENDPOINT: str | None = None
 
+    # CORS: origenes, separados por comas, a los que el navegador deja leer la API
+    # (p. ej. "https://panel.example.com"). Vacio, que es el valor por defecto, no envia
+    # cabeceras CORS: la API no tiene autenticacion y actua con el GITHUB_TOKEN del
+    # servidor, asi que abrirla a cualquier origen era abrirla a cualquier web que visite
+    # quien la ejecuta. Swagger (/docs) y las insignias en <img> no necesitan CORS.
+    CORS_ALLOWED_ORIGINS: str = ""
+
+    @property
+    def cors_allowed_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ALLOWED_ORIGINS.split(",") if origin.strip()]
+
     @property
     def output_dir(self) -> Path:
         self.APP_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

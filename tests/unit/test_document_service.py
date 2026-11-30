@@ -26,6 +26,42 @@ def test_convert_pdf(tmp_path):
     assert "Contenido de prueba en PDF" in extracted
 
 
+def test_pdf_keeps_every_markdown_block(tmp_path):
+    # El PDF solo recorria p, h1-h3, listas, pre y tablas: un h4-h6, una cita, una lista de
+    # definiciones, las notas al pie o un bloque HTML desaparecian del documento sin aviso.
+    text = (
+        "# Titulo\n\n"
+        "#### Cuarto nivel CUARTONIVEL\n\n"
+        "###### Sexto nivel SEXTONIVEL\n\n"
+        "> Una cita CITADA.\n\n"
+        "Termino TERMINODL\n:   Definicion DEFINIDA.\n\n"
+        "Texto con nota[^1].\n\n"
+        "[^1]: Nota al pie NOTAPIE.\n\n"
+        "<div>Bloque HTML BLOQUEDIV</div>\n\n"
+        "<script>alert('NOEJECUTAR')</script>\n"
+    )
+    res = DocumentService(output_dir=tmp_path).convert(text, "pdf", "Bloques")
+    extracted = "\n".join(page.extract_text() for page in PdfReader(res["path"]).pages)
+    for word in ("CUARTONIVEL", "SEXTONIVEL", "CITADA", "TERMINODL", "DEFINIDA", "NOTAPIE", "BLOQUEDIV"):
+        assert word in extracted, word
+    # Lo que el saneador del HTML quita entero tampoco llega al PDF.
+    assert "NOEJECUTAR" not in extracted
+
+
+def test_pdf_drops_sanitized_tags_at_any_depth(tmp_path):
+    # El saneador del HTML las quita a cualquier profundidad; el PDF solo miraba el primer nivel, y el
+    # texto de un <svg> dentro de un <div> o de un <script> dentro de una lista salia en el documento.
+    text = (
+        "<div>Bloque BLOQUEVISIBLE<svg><text>SVGANIDADO</text></svg></div>\n\n"
+        "- Elemento ITEMVISIBLE <script>alert('SCRIPTENLISTA')</script>\n"
+    )
+    res = DocumentService(output_dir=tmp_path).convert(text, "pdf", "Anidados")
+    extracted = "\n".join(page.extract_text() for page in PdfReader(res["path"]).pages)
+    assert "BLOQUEVISIBLE" in extracted and "ITEMVISIBLE" in extracted
+    assert "SVGANIDADO" not in extracted
+    assert "SCRIPTENLISTA" not in extracted
+
+
 def test_convert_docx(tmp_path):
     from docx import Document
 

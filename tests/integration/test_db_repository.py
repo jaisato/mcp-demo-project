@@ -75,3 +75,32 @@ async def test_chat_repository_crud(async_db):
     messages = await repo.get_messages(session_id=session.id)
     assert len(messages) == 1
     assert messages[0].content == "Hola"
+
+
+@pytest.mark.asyncio
+async def test_chat_history_returns_the_latest_messages_in_order(async_db):
+    # Orden ascendente con LIMIT devolvia los primeros mensajes de la sesion: pasado el limite
+    # (diez intercambios con el de 20), el historial no volvia a mostrar ningun mensaje nuevo.
+    from datetime import UTC, datetime, timedelta
+
+    from app.db.models import ChatMessageModel
+
+    repo = ChatRepository(async_db)
+    session = await repo.get_or_create_session(title="Larga")
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+    for i in range(25):
+        async_db.add(
+            ChatMessageModel(
+                session_id=session.id,
+                role="user" if i % 2 == 0 else "assistant",
+                content=f"m{i}",
+                created_at=base + timedelta(seconds=i),
+            )
+        )
+    await async_db.flush()
+
+    messages = await repo.get_messages(session_id=session.id)
+    assert [m.content for m in messages] == [f"m{i}" for i in range(5, 25)]
+
+    recent = await repo.get_messages(session_id=session.id, limit=3)
+    assert [m.content for m in recent] == ["m22", "m23", "m24"]
