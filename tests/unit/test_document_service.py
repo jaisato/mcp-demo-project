@@ -48,6 +48,20 @@ def test_pdf_keeps_every_markdown_block(tmp_path):
     assert "NOEJECUTAR" not in extracted
 
 
+def test_pdf_drops_sanitized_tags_at_any_depth(tmp_path):
+    # El saneador del HTML las quita a cualquier profundidad; el PDF solo miraba el primer nivel, y el
+    # texto de un <svg> dentro de un <div> o de un <script> dentro de una lista salia en el documento.
+    text = (
+        "<div>Bloque BLOQUEVISIBLE<svg><text>SVGANIDADO</text></svg></div>\n\n"
+        "- Elemento ITEMVISIBLE <script>alert('SCRIPTENLISTA')</script>\n"
+    )
+    res = DocumentService(output_dir=tmp_path).convert(text, "pdf", "Anidados")
+    extracted = "\n".join(page.extract_text() for page in PdfReader(res["path"]).pages)
+    assert "BLOQUEVISIBLE" in extracted and "ITEMVISIBLE" in extracted
+    assert "SVGANIDADO" not in extracted
+    assert "SCRIPTENLISTA" not in extracted
+
+
 def test_convert_docx(tmp_path):
     from docx import Document
 

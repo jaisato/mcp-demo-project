@@ -94,10 +94,13 @@ def build_pdf(rendered: str, title: str, path: Path) -> None:
     # Todos los bloques de primer nivel. Antes solo se recorrian p, h1-h3, listas, pre y tablas, y lo
     # demas que genera el Markdown (h4-h6, citas, listas de definiciones, notas al pie, bloques HTML)
     # desaparecia del PDF sin aviso; ahora lo que no tiene forma propia va como parrafo de texto.
+    # A cualquier profundidad, como el saneador del HTML: mirando solo el primer nivel, el texto de un
+    # <svg> dentro de un <div> o de un <script> dentro de una lista salia en el PDF.
+    for dropped in soup.find_all(list(DROPPED_CONTENT_TAGS)):
+        dropped.decompose()
+
     for elem in soup.find_all(recursive=False):
         tag = elem.name
-        if tag in DROPPED_CONTENT_TAGS:
-            continue
         if tag in {"h1", "h2"}:
             story.append(Paragraph(html.escape(elem.get_text(strip=True)), h2_style))
         elif tag in {"h3", "h4", "h5", "h6"}:
