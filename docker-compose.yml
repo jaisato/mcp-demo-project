@@ -87,7 +87,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    image: grafana/grafana:11.4.0
+    image: grafana/grafana:11.6.16
     container_name: mcp-agent-demo-grafana
     environment:
       GF_SECURITY_ADMIN_USER: admin
