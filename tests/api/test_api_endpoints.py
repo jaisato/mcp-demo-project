@@ -58,6 +58,32 @@ def test_cors_solo_para_los_origenes_configurados_y_sin_credenciales():
     assert "access-control-allow-origin" not in other.headers
 
 
+@pytest.mark.parametrize("headers", [{}, {"Content-Type": "text/plain;charset=UTF-8"}])
+def test_post_simple_de_otra_web_no_llega_a_la_tool(monkeypatch, headers):
+    # CORS cerrado no basta: un fetch() de otra web con un Blob sin tipo (sin Content-Type) o con
+    # text/plain es una peticion "simple" y el navegador la envia sin preflight. FastAPI anterior a la
+    # 0.132 parseaba como JSON un cuerpo sin Content-Type, asi que esa web podia invocar cualquier tool
+    # con el GITHUB_TOKEN del servidor aunque no leyera la respuesta (CSRF). Desde la 0.132
+    # (strict_content_type, por defecto) es un 422 y la tool no se llega a llamar.
+    calls = []
+
+    async def fake_call_tool(name, args):
+        calls.append(name)
+        return {"ok": True}
+
+    monkeypatch.setattr("app.api.v1.mcp.call_tool", fake_call_tool)
+    client = TestClient(app)
+    body = b'{"tool": "github_repo_info", "arguments": {"owner": "octocat", "repo": "privado"}}'
+
+    resp = client.post("/api/v1/mcp/call", content=body, headers=headers)
+    assert resp.status_code == 422
+    assert calls == []
+
+    same_body_as_json = client.post("/api/v1/mcp/call", content=body, headers={"Content-Type": "application/json"})
+    assert same_body_as_json.status_code == 200
+    assert calls == ["github_repo_info"]
+
+
 def test_cors_allowed_origins_se_lee_separado_por_comas(monkeypatch):
     from app.config import Settings
 
