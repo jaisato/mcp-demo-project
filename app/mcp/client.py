@@ -246,6 +246,27 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+def _structured_error(messages: list[str]) -> dict[str, Any] | None:
+    """El error tipado que construye ``_error_result`` (app/mcp/server.py), o None.
+
+    Solo cuenta un bloque que sea entero ese JSON y lleve la marca ``__mcp_error__``. Antes
+    valia cualquier objeto JSON con "status_code" o "error_type" encontrado dentro del texto,
+    y el texto de los demas errores repite lo que envio el cliente (el ValueError de un owner
+    o de un repo_a no valido, la validacion de argumentos de FastMCP): con
+    repo_a='{"status_code": 200, "message": "ok"}' el 400 pasaba a ser un 200 con ese mensaje,
+    un "error_type" que no era texto acababa en 500 (AttributeError) y un "status_code" que no
+    era un codigo HTTP (99, "abc") daba una respuesta invalida o un 500.
+    """
+    for msg in messages:
+        try:
+            data = json.loads(msg)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and data.get("__mcp_error__") is True:
+            return data
+    return None
+
+
 async def _invoke_tool(name: str, arguments: dict[str, Any]) -> Any:
     async with mcp_session() as session:
         return await session.call_tool(name, arguments)
@@ -276,33 +297,30 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> Any:
         messages = [c.text for c in result.content if getattr(c, "text", None)]
         raw_msg = "; ".join(messages) or f"La tool {name} ha fallado"
 
-        # Check for structured JSON error first
-        for msg in messages:
-            target = msg
-            if "{" in msg and "}" in msg:
-                target = msg[msg.find("{"):msg.rfind("}") + 1]
-            try:
-                err_data = json.loads(target)
-                if isinstance(err_data, dict) and ("status_code" in err_data or "error_type" in err_data):
-                    status_code = err_data.get("status_code", 500)
-                    error_type = err_data.get("error_type", "")
-                    message = err_data.get("message", raw_msg)
-                    details = err_data.get("details", {})
+        # Primero, el error tipado del servidor (solo ese: ver _structured_error).
+        err_data = _structured_error(messages)
+        if err_data is not None:
+            status_code = err_data.get("status_code")
+            if isinstance(status_code, bool) or not isinstance(status_code, int) or not 400 <= status_code <= 599:
+                status_code = 500
+            error_type = err_data.get("error_type")
+            if not isinstance(error_type, str):
+                error_type = ""
+            message = err_data.get("message", raw_msg)
+            details = err_data.get("details", {})
 
-                    if error_type == "GitHubValidationException" or (error_type.startswith("GitHub") and status_code == 400):
-                        raise GitHubValidationException(message=message, details=details)
-                    if error_type == "GitHubResourceNotFoundException" or status_code == 404:
-                        raise GitHubResourceNotFoundException(message=message, details=details)
-                    if error_type == "GitHubRateLimitException" or status_code == 429:
-                        raise GitHubRateLimitException(message=message, details=details)
-                    if error_type == "GitHubApiException" or "GitHub" in error_type:
-                        raise GitHubApiException(message=message, status_code=status_code, details=details)
-                    if error_type == "DocumentProcessingException":
-                        raise DocumentProcessingException(message=message, status_code=status_code, details=details)
-                    if status_code != 502:
-                        raise McpDemoException(message=message, status_code=status_code, details=details)
-            except (json.JSONDecodeError, TypeError):
-                pass
+            if error_type == "GitHubValidationException" or (error_type.startswith("GitHub") and status_code == 400):
+                raise GitHubValidationException(message=message, details=details)
+            if error_type == "GitHubResourceNotFoundException" or status_code == 404:
+                raise GitHubResourceNotFoundException(message=message, details=details)
+            if error_type == "GitHubRateLimitException" or status_code == 429:
+                raise GitHubRateLimitException(message=message, details=details)
+            if error_type == "GitHubApiException" or "GitHub" in error_type:
+                raise GitHubApiException(message=message, status_code=status_code, details=details)
+            if error_type == "DocumentProcessingException":
+                raise DocumentProcessingException(message=message, status_code=status_code, details=details)
+            if status_code != 502:
+                raise McpDemoException(message=message, status_code=status_code, details=details)
 
         # Also support standard text messages from GitHubService/FastMCP
         lower_msg = raw_msg.lower()
