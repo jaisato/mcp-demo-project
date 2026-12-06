@@ -205,9 +205,12 @@ def test_render_markdown_reports_busy_with_503(monkeypatch):
 
 # python-markdown repite entera cada definicion alli donde se usa. Con abreviaturas (extension `extra`) o con
 # enlaces por referencia (Markdown basico, sin extensiones), unos KB de entrada son varios MB de HTML.
+# Los enlaces van en pocos usos de una URL mas larga: markdown 3.11.4 es cuadratico en el numero de enlaces de un
+# parrafo (1 000 tardaban de 2 a 6 s de CPU segun la maquina, al borde del limite de 5 s de abajo, y 2 000, 20 s),
+# y lo que se prueba aqui es el tope de la salida, no ese caso, que ya acota MARKDOWN_TIMEOUT_SECONDS.
 AMPLIFIERS = {
     "abreviaturas": "*[q]: " + "T" * 3_000 + "\n\n" + "q " * 1_000,
-    "enlaces por referencia": "[q]: http://example.com/" + "T" * 3_000 + "\n\n" + "[q], " * 1_000,
+    "enlaces por referencia": "[q]: http://example.com/" + "T" * 7_500 + "\n\n" + "[q], " * 400,
 }
 
 
