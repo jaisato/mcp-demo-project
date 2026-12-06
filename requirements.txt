@@ -1,7 +1,7 @@
-# 0.133 es la primera que admite Starlette 1.x (suelo de abajo) y ya rechaza con 422 los cuerpos sin Content-Type
-# JSON (strict_content_type, 0.132). La API no tiene autenticacion: antes, un fetch() de otra web con un Blob sin
-# tipo (peticion simple, sin preflight CORS) se parseaba como JSON. Lo comprueba tests/api/test_api_endpoints.py.
-fastapi>=0.133.0
+# 0.164 trae max_body_size (tope del cuerpo en app/main.py). Desde la 0.132 (strict_content_type) un cuerpo sin
+# Content-Type JSON es un 422: la API no tiene autenticacion y antes un fetch() de otra web con un Blob sin tipo
+# (peticion simple, sin preflight CORS) se parseaba como JSON. Lo comprueba tests/api/test_api_endpoints.py.
+fastapi>=0.164.0
 # Starlette llega por FastAPI, que solo exige starlette>=0.46.0: el suelo deja fuera
 # las versiones con avisos publicados (pip no actualiza lo que ya cumple el rango).
 starlette>=1.3.1
