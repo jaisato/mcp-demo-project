@@ -30,8 +30,15 @@ from app.db.database import get_optional_db, init_db
 from app.domain.document import ConvertRequest
 from app.mcp.client import call_tool, close_mcp_session, list_tools
 from app.services.agent_engine import AgentEngine
+from app.services.document_service import MAX_TEXT_CHARS
 
 OUTPUT_DIR = Path(settings.output_dir)
+# Tope del cuerpo de cualquier peticion. FastAPI no lo acota y lo lee entero antes de validarlo, tambien el de una
+# peticion simple de otra web (un fetch() con un Blob sin tipo no lleva preflight CORS) que luego rechaza por
+# Content-Type: unos GB dejaban la API sin memoria. Lo mas grande que se admite es un texto de MAX_TEXT_CHARS
+# caracteres (conversion, o el del agente), y cada caracter ocupa como mucho 12 bytes en el JSON (un emoji
+# escapado como par suplente); el margen cubre el resto de campos. Por encima, 413 sin leerlo.
+MAX_BODY_BYTES = 12 * MAX_TEXT_CHARS + 64 * 1024
 
 
 @asynccontextmanager
@@ -53,6 +60,7 @@ app = FastAPI(
     version=settings.APP_VERSION,
     description="RepoLens MCP Suite: Herramientas MCP, auditoria tecnica de repositorios y generacion de informes ejecutivos.",
     lifespan=lifespan,
+    max_body_size=MAX_BODY_BYTES,
 )
 
 def configure_cors(target: FastAPI, origins: list[str]) -> None:
