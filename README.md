@@ -232,3 +232,6 @@ make test-cov    # Medir cobertura de código con pytest-cov
 make lint        # Validar estilo de código con ruff
 make clean       # Limpiar documentos temporales en data/outputs
 ```
+## Licencia
+
+[MIT](LICENSE).
